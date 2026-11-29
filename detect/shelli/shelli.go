@@ -899,6 +899,7 @@ func pathWord(b []byte, sawComponent bool) string {
 func globToken(src []byte, i int) (end int, wildcards int) {
 	start := i
 	letters := 0
+	slash := false
 
 	// One exit, so every result is validated. An earlier version returned
 	// directly on hitting a separator, which skipped the checks below entirely:
@@ -912,6 +913,8 @@ scan:
 			wildcards++
 		case ';', '|', '&', '`':
 			break scan
+		case '/':
+			slash = true
 		default:
 			if isWordByte(src[i]) {
 				letters++
@@ -921,6 +924,15 @@ scan:
 	}
 
 	switch {
+	case !slash:
+		// A glob with no '/' is matched against the working directory, not
+		// PATH: "c?t" runs cat only if a file named cat sits in the cwd of a
+		// web application, which it does not, and otherwise the shell tries a
+		// command literally called "c?t". Hiding a command name needs a path,
+		// "/???/c?t", and that is what this signal is for. Without the
+		// requirement, two '*' or '?' in a run of punctuation after an '&' --
+		// "6i5&Ap*md#*7", a password a generator produced -- was a command.
+		return i, 0
 	case letters == 0:
 		// Pure punctuation globs nothing. "*/*" is a media range, not a command
 		// whose name was hidden.

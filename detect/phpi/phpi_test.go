@@ -24,7 +24,10 @@ func TestPHPInjectionIsDetected(t *testing.T) {
 
 		// The attack no function list can cover: the payload never names one.
 		{"variable function", "$_GET[0]($_GET[1])", SignalVariableFunction},
-		{"variable variable", "$$var", SignalVariableFunction},
+		{"variable variable call", "$$f('id')", SignalVariableFunction},
+		{"variable variable call, spaced", "$$f ($x)", SignalVariableFunction},
+		{"nested variable variable call", "$$$f($x)", SignalVariableFunction},
+		{"braced variable variable call", "$${'f'}($x)", SignalVariableFunction},
 
 		{"config directive", "allow_url_include=1", SignalConfigDirective},
 
@@ -83,6 +86,41 @@ func TestDangerCallCorroborates(t *testing.T) {
 	}
 	if v := d.Analyze([]byte("<?php eval($_POST['x']); ?>")); !v.Detected() {
 		t.Errorf("a call inside PHP structure did not fire: score %d", v.Score)
+	}
+}
+
+// TestVariableVariableReadDoesNotConvictAlone is the regression test for a
+// variable-variable *read* convicting at the full threshold.
+//
+// "$$" followed by a letter is PHP syntax, and it is also what a password
+// generator produces about one time in four hundred: "Nao#v$$kB59q" was blocked
+// at a login form, and so were the printable runs of random binary uploads. A
+// read executes nothing, so it corroborates; a call through it still convicts.
+func TestVariableVariableReadDoesNotConvictAlone(t *testing.T) {
+	d := New()
+	for _, benign := range []string{
+		"Nao#v$$kB59q",
+		"P3A&t$$@c^3$",
+		"wK*whQKpQz$$",
+		"m$$PeuBN2FxyNJdao5hg",
+		"u0:I$$nd",
+		"$$var",
+		"$$('a.nav')",
+		"echo $$ to get the pid",
+	} {
+		if v := d.Analyze([]byte(benign)); v.Detected() {
+			t.Errorf("false positive on %q (score %d, signals %v)", benign, v.Score, v.Signals)
+		}
+	}
+	// A read still corroborates PHP structure around it.
+	for _, attack := range []string{
+		"<?php $$x ?>",
+		"$$k = $_GET['v']",
+		"$$f($_POST['c'])",
+	} {
+		if v := d.Analyze([]byte(attack)); !v.Detected() {
+			t.Errorf("missed %q (score %d, signals %v)", attack, v.Score, v.Signals)
+		}
 	}
 }
 
