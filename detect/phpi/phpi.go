@@ -96,6 +96,12 @@ const (
 	// SignalShellExec is PHP's backtick operator executing a command. It is only
 	// raised inside a PHP context, because a bare `id` is a markdown code span.
 	SignalShellExec
+
+	// SignalVariableVariable is "$$name" that is read rather than called. It is
+	// PHP syntax, so it corroborates, but on its own it reads a variable and
+	// executes nothing -- and two dollar signs followed by a letter is something
+	// random text produces constantly. See scanVariables.
+	SignalVariableVariable
 )
 
 // String implements fmt.Stringer so a decision can say what it saw.
@@ -115,6 +121,9 @@ func (s Signal) String() string {
 	}
 	if s&SignalVariableFunction != 0 {
 		add("variable_function")
+	}
+	if s&SignalVariableVariable != 0 {
+		add("variable_variable")
 	}
 	if s&SignalSuperglobal != 0 {
 		add("superglobal")
@@ -163,6 +172,8 @@ func weightOf(s Signal) int {
 		return 5
 	case SignalSuperglobal:
 		return 3
+	case SignalVariableVariable:
+		return 2
 	case SignalCloseTag:
 		return 1
 	default:
@@ -295,9 +306,19 @@ func scanVariables(v []byte) Signal {
 		if v[i] != '$' {
 			continue
 		}
-		// "$$var" — a variable variable.
+		// "$$var" — a variable variable. Only a *call* through one convicts:
+		// "$$f($x)" runs whatever function the data names, which is the attack
+		// no function list covers. A read, "$$var", executes nothing, and it
+		// used to convict alone at weight 5 -- which made it one of the
+		// commonest chance matches in the engine: "$$" followed by a letter
+		// turns up in generated passwords ("Nao#v$$kB59q" was blocked at a
+		// login form) and in the printable runs of compressed or encrypted
+		// uploads. A read still corroborates, so "$$x" beside an open tag or a
+		// superglobal keeps scoring.
 		if i+1 < len(v) && v[i+1] == '$' {
-			sigs |= SignalVariableFunction
+			end, sig := variableVariable(v, i+1)
+			sigs |= sig
+			i = end - 1
 			continue
 		}
 		// A call whose target is data, but only where the target is a
@@ -460,6 +481,46 @@ func scanCalls(v []byte) Signal {
 }
 
 // ---- byte helpers -----------------------------------------------------------
+
+// variableVariable classifies the variable variable whose second '$' is at i,
+// and returns where it ends.
+//
+// The name is read as PHP reads it: further '$' signs nest ("$$$x"), and a
+// braced expression ("$${'f'}") stands where a name would. Bytes from 0x80 up
+// are name bytes in PHP, so they are here. What follows decides the signal: a
+// '(' after optional whitespace is a call, anything else is a read.
+func variableVariable(v []byte, i int) (end int, sig Signal) {
+	j := i
+	for j < len(v) && v[j] == '$' {
+		j++
+	}
+	start := j
+	if j < len(v) && v[j] == '{' {
+		for j < len(v) && v[j] != '}' {
+			j++
+		}
+		if j < len(v) {
+			j++
+		}
+	} else {
+		for j < len(v) && (isNameByte(v[j]) || v[j] >= 0x80) {
+			j++
+		}
+	}
+	if j == start {
+		// "$$" with no name is not a variable: "$$('a')" is a DOM selector and
+		// "echo $$" is the shell's PID.
+		return j, 0
+	}
+	end = j
+	for j < len(v) && isSpace(v[j]) {
+		j++
+	}
+	if j < len(v) && v[j] == '(' {
+		return end, SignalVariableFunction
+	}
+	return end, SignalVariableVariable
+}
 
 func isNameByte(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||

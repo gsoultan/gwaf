@@ -144,6 +144,59 @@ func TestClauseBoundaryIsSeenEvenWhenCountsMatch(t *testing.T) {
 	}
 }
 
+// TestPunctuationPairsNeedTheGrammarAfterThem is the regression test for
+// two bytes of punctuation convicting as an injected clause.
+//
+// Random text produces ")(", "(&", "(|" and "(!" constantly, and is nearly
+// always unbalanced, so the pair alone used to reach the threshold: generated
+// passwords were blocked at a login form, and so were the printable runs of
+// compressed and encrypted uploads. A clause is only a clause when the filter
+// grammar continues after it (RFC 4515), and every published payload does.
+func TestPunctuationPairsNeedTheGrammarAfterThem(t *testing.T) {
+	d := New()
+	for _, benign := range []string{
+		// Generated passwords, drawn from every printable character.
+		"9k(!P?*=~Wjm",
+		"h'(|sUG,^LZ.",
+		"6)(*y-0KvhM}",
+		"\"(!SP7CNU; !",
+		// Printable runs from random binary uploads.
+		"$LOBd(&wEg",
+		")(U2%MSR",
+		"}tp(|JZP",
+		"Fg }(&NAy",
+		// The pair at the very end of a run, where no template resumes.
+		"THBZfq(!",
+		",wO#64(&",
+		"z*J*b')(",
+		// Prose.
+		"Smith & Sons (& partners)",
+		"see (!) the note below (it matters",
+	} {
+		if v := d.Analyze([]byte(benign)); v.Detected() {
+			t.Errorf("false positive on %q (score %d, signals %v)", benign, v.Score, v.Signals)
+		}
+	}
+	for _, attack := range []string{
+		// The published lists, PayloadsAllTheThings and the OWASP testing guide.
+		"*)(&",
+		"*)(uid=*))(|(uid=*",
+		"*)(|(objectclass=*)",
+		"admin)(&)",
+		"admin)(|(password=*)",
+		"admin*)((|userPassword=*)",
+		"admin)(!(&(1=0",
+		"x)(cn:dn:=admin",
+		"x)(uidNumber>=0",
+		"x)( uid=*",
+		"x)(2.5.4.3=*",
+	} {
+		if v := d.Analyze([]byte(attack)); !v.Detected() {
+			t.Errorf("missed %q (score %d, signals %v)", attack, v.Score, v.Signals)
+		}
+	}
+}
+
 func TestBounds(t *testing.T) {
 	d := New()
 	if d.Analyze(nil).Detected() {

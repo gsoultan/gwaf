@@ -231,6 +231,40 @@ func TestBenignTextPasses(t *testing.T) {
 	}
 }
 
+// TestGlobCommandNeedsAPath is the regression test for wildcards in random
+// punctuation reading as a hidden command name.
+//
+// The glob signal is for "/???/c?t", a command reached through a path whose
+// name was never typed. A glob without '/' is matched against the working
+// directory rather than PATH, so it hides nothing -- but the signal fired on any
+// token after a separator that was a quarter wildcards, and a generated
+// password ("6i5&Ap*md#*7") or a run of printable bytes in an encrypted upload
+// is exactly that.
+func TestGlobCommandNeedsAPath(t *testing.T) {
+	d := New()
+	for _, benign := range []string{
+		"6i5&Ap*md#*7",
+		"7ivs&*rV@*xw",
+		"up@Vvsu*WU#QDyu&**TY",
+		"I_QvJ&&??0G",
+		">)L&u?N?",
+		";9.&?7?{",
+	} {
+		if v := d.Analyze([]byte(benign)); v.Detected() {
+			t.Errorf("false positive on %q (score %d, signals %v)", benign, v.Score, v.Signals)
+		}
+	}
+	for _, attack := range []string{
+		"x; /???/c?t /etc/p?sswd",
+		"x|/b??/c?t /etc/passwd",
+		"x`/???/??/id`",
+	} {
+		if v := d.Analyze([]byte(attack)); !v.Detected() {
+			t.Errorf("missed %q (score %d, signals %v)", attack, v.Score, v.Signals)
+		}
+	}
+}
+
 // TestPositionIsWhatCounts is the design as a test: the same command name is
 // evidence after a separator and nothing at all without one.
 func TestPositionIsWhatCounts(t *testing.T) {
