@@ -299,6 +299,13 @@ func streamResponse(w *gwaf.WAF, body []byte, declare bool) gwaf.Decision {
 // record it as a value, which doubled it once more. The body is now recorded
 // where it already lies, and a declared length sizes the arena once.
 func TestResponseBodyMemoryIsBounded(t *testing.T) {
+	// Under -race, sync.Pool.Put drops a random quarter of what it is given, so
+	// pooled buffers are reallocated at random and the per-response figure
+	// swings past the ceiling on a correct build. The bound is enforced by every
+	// non-race test job; only the race job, which measures nothing here, skips.
+	if raceEnabled {
+		t.Skip("sync.Pool drops items at random under -race; allocation is not measurable")
+	}
 	w := newWAF(t)
 	const size = 256 << 10
 	body := responseBody(size)
