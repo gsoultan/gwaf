@@ -2824,3 +2824,25 @@ Also worth recording: the committed baseline read 7.8 ms where this machine
 measures 11.5 ms for the same workload, so **bench-compare had been comparing
 against hardware nobody has**. A stale baseline is not a conservative baseline;
 it is a gate that cannot fire.
+
+## The LDAP rule's "\0" false positive is not fixed by a private chain (6 Dec 2026)
+
+Rule 9001 blocks `D:\photos\08\beach.jpg`, `C:\data\0\report.csv` and
+`s/(a)/\0\0/`: textChain's EscapeDecode reads `\0` as a NUL (the C/JS reading),
+and the LDAP detector convicts on a NUL alone. No LDAP client decodes `\0`;
+RFC 4515's escape is `\00`.
+
+Tried: move 9001 to its own `url_decode+hex_escape_decode` chain (pathChain's
+prefix, so it looked free). It fixes every case and keeps `%00`, `\00`, `\x00`,
+`\u0000` detected -- and costs **+12% BenignGET, +22% BenignPOSTJSON**
+(counterbalanced run order, n=16, p<0.03). Prefix reuse did not make it free:
+pathChain does not run on body values, and in the header phase the extra chain
+still materialises per value. Not shipped.
+
+Also: an *unbalanced* run order (old build always first) produced a phantom
++13% on a change that was neutral. Alternate the order every round, or the
+comparison measures the order.
+
+Still open: the cheap fix has to live in the detector or in EscapeDecode, and
+`printf("%s\0", s)` additionally convicts through the string_concat reading,
+which resolves escapes inside quotes for every rule.
