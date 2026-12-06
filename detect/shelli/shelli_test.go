@@ -524,3 +524,42 @@ func TestCommandSinkParameterDefeatsStoredCommandLine(t *testing.T) {
 		}
 	})
 }
+
+// TestGlobbedNameInASpelledOutDirectory is the regression test for wildcard
+// obfuscation that keeps the directory and hides only the name.
+//
+// "/usr/bin/wh??m?" has too few wildcards for the density test that catches
+// "/???/c?t", so it reached the backend, which expanded it to whoami. The name
+// now counts when its glob matches a command the detector knows.
+func TestGlobbedNameInASpelledOutDirectory(t *testing.T) {
+	d := New()
+	for _, attack := range []string{
+		"x;/usr/bin/wh??m?",
+		"x&&/usr/bin/wh??m?",
+		"x|/bin/c?t /etc/passwd",
+		"x; /usr/bin/who*mi",
+		"x;/usr/bin/Wh??M?",
+		"x`/bin/n?",
+	} {
+		if v := d.Analyze([]byte(attack)); !v.Detected() {
+			t.Errorf("missed %q (score %d, signals %v)", attack, v.Score, v.Signals)
+		}
+	}
+	for _, benign := range []string{
+		"q=shoes&next=/search/results?",
+		"see; /docs/faq?",
+		"a; /files/report-2026?.pdf",
+		"x;./??ell.sh",
+		"x; /usr/bin/wh??m?x",
+		"x; /tmp/*",
+		// A generated password whose backslash one reading turns into a '/'.
+		"E8o;D;P^#^~C-kIn/L*",
+		"x;/",
+		"x;//",
+		"x;/*",
+	} {
+		if v := d.Analyze([]byte(benign)); v.Detected() {
+			t.Errorf("false positive on %q (score %d, signals %v)", benign, v.Score, v.Signals)
+		}
+	}
+}
