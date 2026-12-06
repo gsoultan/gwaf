@@ -265,6 +265,9 @@ func scan(src []byte) (Signal, types.Span) {
 var delimiters = []struct {
 	open, close string
 	signal      Signal
+	// folded matches open case-insensitively; open is then written in lower
+	// case. Only for a language whose parser folds its own keywords.
+	folded bool
 }{
 	{open: "{{", close: "}}"}, // Jinja, Twig, Handlebars, Vue, Angular, Liquid
 	{open: "${", close: "}"},  // Spring EL, JSP EL, Thymeleaf, JS template literal
@@ -300,6 +303,20 @@ var delimiters = []struct {
 	// {eval} renders its var as a template.
 	{open: "{math", signal: SignalDirectiveExecution},
 	{open: "{eval", signal: SignalDirectiveExecution},
+
+	// Rejetto HTTP File Server macros, "{.name|args.}". The search parameter is
+	// rendered through the macro engine, so "%}{.exec|cmd.}" breaks out of the
+	// search template and runs a program: CVE-2024-23692 in HFS 2.x and
+	// CVE-2014-6287 before it, both on CISA's KEV list and both exploited in
+	// the wild against servers nobody patches because HFS 2 is unmaintained.
+	// exec runs a program; save and append write a file, which is how the
+	// public exploits stage a script; load fetches a URL. A macro call is a
+	// directive by construction -- no other language spells "{.exec|" -- so
+	// the delimiter is the finding. HFS reads macro names in any case.
+	{open: "{.exec|", close: ".}", signal: SignalDirectiveExecution, folded: true},
+	{open: "{.save|", close: ".}", signal: SignalDirectiveExecution, folded: true},
+	{open: "{.append|", close: ".}", signal: SignalDirectiveExecution, folded: true},
+	{open: "{.load|", close: ".}", signal: SignalDirectiveExecution, folded: true},
 }
 
 // expressionAt reports the bounds of a template expression opening at i.
@@ -309,7 +326,11 @@ var delimiters = []struct {
 // close would be defeated by deleting it.
 func expressionAt(src []byte, i int) (start, end int, sig Signal, ok bool) {
 	for _, d := range delimiters {
-		if !hasPrefix(src[i:], d.open) {
+		if d.folded {
+			if !hasPrefixFolded(src[i:], d.open) {
+				continue
+			}
+		} else if !hasPrefix(src[i:], d.open) {
 			continue
 		}
 		start = i + len(d.open)
