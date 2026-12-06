@@ -596,6 +596,18 @@ func scanCommandPositions(src []byte, commandSink bool, mark func(Signal, int, i
 			continue
 		}
 
+		// A spelled-out directory and a globbed name: "/usr/bin/wh??m?". The
+		// wildcards are too few for the density test above, because the
+		// directory is typed in full, but the name is still one the attacker
+		// avoided writing. It counts when the glob matches a command this
+		// detector would have convicted on had it been written out, so a path
+		// with a '?' in it -- "/search/results?" -- is not read as one.
+		if end, ok := globbedCommandPath(src, j); ok {
+			mark(SignalGlobCommand, j, end-j)
+			i = end - 1
+			continue
+		}
+
 		// An absolute path standing where a command belongs: "; /usr/bin/id".
 		// commandWord stops at the leading '/' and returns nothing, and
 		// scanPaths only resolves basenames against the interpreter list, so
@@ -944,6 +956,104 @@ scan:
 	default:
 		return i, wildcards
 	}
+}
+
+// maxGlobName bounds the basename globbedCommandPath will match. The longest
+// command in the vocabulary is shorter, and a cap keeps a hostile value from
+// making the match quadratic.
+const maxGlobName = 24
+
+// globbedCommandPath reports whether the token at i is a path whose basename is
+// a glob matching a known command or interpreter, and where the token ends.
+//
+// The technique is wildcard obfuscation, from the "WAF evasion techniques"
+// write-ups that introduced "/???/c?t" ("/usr/bin/who*mi", "/bin/c?t"): the
+// shell expands the glob against the directory, so the command runs without
+// its name ever appearing in the request. globToken
+// catches the form where the wildcards dominate; this catches the form where
+// the directory is spelled out and only the name is hidden.
+//
+// The token must be an absolute path whose directories are spelled in
+// ordinary path bytes. A backslash reads as a separator in some of the
+// interpretations a value is evaluated under, so without that requirement a
+// generated password -- "kIn\\L*" -- became the path "kIn/L*", and "L*" globs
+// ls.
+func globbedCommandPath(src []byte, i int) (end int, ok bool) {
+	if i >= len(src) || src[i] != '/' {
+		return i, false
+	}
+	base := i + 1
+	for end = base; end < len(src) && !isSpace(src[end]); end++ {
+		c := src[end]
+		if c == ';' || c == '|' || c == '&' || c == '`' {
+			break
+		}
+		if c == '/' {
+			for _, d := range src[base:end] {
+				if !isWordByte(d) && d != '.' && d != '-' && d != '?' && d != '*' {
+					return end, false
+				}
+			}
+			base = end + 1
+		}
+	}
+	name := src[base:end]
+	if len(name) == 0 || len(name) > maxGlobName {
+		return end, false
+	}
+	wild, letters := 0, 0
+	for _, c := range name {
+		switch {
+		case c == '?' || c == '*':
+			wild++
+		case isWordByte(c):
+			letters++
+		default:
+			return end, false
+		}
+	}
+	if wild == 0 || letters == 0 {
+		return end, false
+	}
+	for word := range commands {
+		if globMatch(name, word) {
+			return end, true
+		}
+	}
+	for word := range interpreters {
+		if globMatch(name, word) {
+			return end, true
+		}
+	}
+	return end, false
+}
+
+// globMatch reports whether pattern, with '?' for one byte and '*' for any
+// run, matches word, folding the pattern's case. It is the iterative
+// single-backtrack matcher, linear in practice and bounded by maxGlobName.
+func globMatch(pattern []byte, word string) bool {
+	p, w := 0, 0
+	star, mark := -1, 0
+	for w < len(word) {
+		switch {
+		case p < len(pattern) && (pattern[p] == '?' || fold(pattern[p]) == word[w]):
+			p++
+			w++
+		case p < len(pattern) && pattern[p] == '*':
+			star, mark = p, w
+			p++
+		case star >= 0:
+			p = star + 1
+			mark++
+			w = mark
+		default:
+			return false
+		}
+	}
+	for p < len(pattern) && pattern[p] == '*' {
+		p++
+	}
+	return p == len(pattern)
 }
 
 // isStoredCommandLine reports whether the value is a command line from its
