@@ -143,3 +143,46 @@ func TestPHPSerializedNeedsAnObject(t *testing.T) {
 		}
 	})
 }
+
+// TestRepeatedTraversalWindowsDotSegments is the regression for the NemesIIS
+// probe seen against an IIS/WSUS origin on 2026-12-12, which walked to the .NET
+// webadmin page under WinSxS with eight "..." segments instead of "..".
+//
+// Win32 path normalization trims trailing dots from a segment, so a segment of
+// three or more dots is a parent walk to some Windows backends and a no-op to
+// others. The operator recognised ".." followed by a separator and reset its
+// count on the third dot, so "/.../.../" never reached two runs. A segment that
+// is nothing but dots is the walk, however many dots it has.
+func TestRepeatedTraversalWindowsDotSegments(t *testing.T) {
+	o := repeatedTraversal()
+
+	t.Run("dot-only segments fire", func(t *testing.T) {
+		for _, attack := range []string{
+			"/wsuscontent/(x(a))/.../.../.../windows/winsxs/default.aspx",
+			`...\...\windows\win.ini`,
+			".../..../x",
+			"/a/.../../b",
+			"/a/....../.../",
+			"/a/...%2f...%2fwindows",
+		} {
+			if _, ok := o.Eval(nil, []byte(attack)); !ok {
+				t.Errorf("missed %q", attack)
+			}
+		}
+	})
+
+	t.Run("ellipses in prose and single segments pass", func(t *testing.T) {
+		for _, benign := range []string{
+			"/a/.../b",
+			"loading...done...",
+			"1...2...3",
+			"wait.../really",
+			"see.../notes...",
+			"compare/v1.2...v1.3/files",
+		} {
+			if _, ok := o.Eval(nil, []byte(benign)); ok {
+				t.Errorf("false positive on %q", benign)
+			}
+		}
+	})
+}
