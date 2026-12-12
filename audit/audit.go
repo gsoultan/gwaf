@@ -142,7 +142,8 @@ const MaxPathBytes = 2048
 // n bounds the string as the JSON sink writes it, not as it arrived. The bound
 // used to be on raw bytes, and the ceiling on a whole record was derived from
 // it on the assumption that escaping "can triple a byte". It can sextuple one:
-// encoding/json writes a byte that is not valid UTF-8 as \ufffd, a control
+// encoding/json writes a byte that is not valid UTF-8 as \ufffd (on the v1
+// encoder; the v2 encoder Go 1.27 links by default writes it raw), a control
 // character as \u0001, and -- because it escapes HTML by default -- '<', '>'
 // and '&' as <, > and &. A 2048-byte path of '<' is 12 KiB on
 // the wire, and it is written twice, in Path and in the suggested exception,
@@ -185,12 +186,13 @@ func invalidByteAt(s string, i int) bool {
 // escapedWidth is how many bytes encoding/json writes for the rune r decoded
 // at s[i:], with HTML escaping on, as json.Marshal has it.
 func escapedWidth(s string, i int, r rune) int {
-	const escaped = len(`\u0000`) // and \ufffd: one byte in, six bytes out
+	const escaped = len(`\u0000`) // one byte in, six bytes out
 	switch {
 	case r == utf8.RuneError && invalidByteAt(s, i):
-		// A byte that is not UTF-8 is written as \ufffd. A genuine U+FFFD in
-		// the input is three valid bytes and is written as itself.
-		return escaped
+		// A byte that is not UTF-8 is replaced with U+FFFD, written escaped or
+		// raw depending on which encoder is linked (jsonwidth_v2.go). A genuine
+		// U+FFFD in the input is three valid bytes and is written as itself.
+		return invalidByteWidth
 	case r == '"', r == '\\', r == '\n', r == '\r', r == '\t', r == '\b', r == '\f':
 		return 2
 	case r < 0x20, r == '<', r == '>', r == '&', r == ' ', r == ' ':
