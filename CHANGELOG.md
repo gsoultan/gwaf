@@ -6,6 +6,19 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **Dot-only path segments count as traversal, and ASP.NET code in a path is
+  refused (rule 4030 is new).** The NemesIIS probe against IIS/WSUS walks to
+  the .NET webadmin page in WinSxS with `/.../` segments, which Win32 path
+  normalization reads as `..` on some backends. Rule 1004 reset its count on
+  the third dot, so the walk passed whenever nothing else in the request
+  tripped a rule. It now reads a segment made only of dots as one walk;
+  `wait.../` and `v1.2...v1.3` are not segments and still pass. The same probe
+  carries VB.NET with conditional compilation in its path, and
+  `IDASPNetCodeInPath` matches the code shapes in it (`HttpContext.Current.Response`,
+  `Response.Write(`, `#If`/`#EndIf`/`#Const`, ASP code blocks), on the path only
+  and at High confidence. .NET API documentation URLs, which name the same
+  namespaces, still pass.
+
 - **Native object streams in binary values are detected (rule 4028 is new).**
   A value gwaf treats as binary, a base64 field of 64 characters or more or a
   raw request body, is inspected as its printable runs, and the bytes that

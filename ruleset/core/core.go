@@ -185,6 +185,10 @@ const (
 	// naming lookup to a host the client chose.
 	IDJNDIEnvironment types.RuleID = 4029
 
+	// ASP.NET server-side source in the request path, which an origin that
+	// compiles the path would run. See aspnetcode.go.
+	IDASPNetCodeInPath types.RuleID = 4030
+
 	// The Medium tier, in its own 5xxx band so an exception written against a
 	// default-tier rule can never accidentally silence the opt-in one, and so a
 	// reader of an audit log can tell at a glance which bar a finding cleared.
@@ -1005,6 +1009,18 @@ func requestRules() rules.Set {
 			Confidence: types.Certain,
 			Msg:        "Expression-language injection reaching the JVM runtime",
 			Tags:       []string{"rce", "ognl", "spel", "owasp-a03"},
+		},
+		{
+			ID:         IDASPNetCodeInPath,
+			Phase:      types.PhaseRequestHeaders,
+			Targets:    []types.Target{{Kind: types.TargetRequestPath}},
+			Transforms: pathChain,
+			Op:         aspNetCodeInPath(),
+			Actions:    []rules.Action{rules.Block},
+			Severity:   types.SeverityCritical,
+			Confidence: types.High,
+			Msg:        "ASP.NET server-side code in request path",
+			Tags:       []string{"rce", "aspnet", "owasp-a03"},
 		},
 		{
 			ID:         IDJNDIEnvironment,
@@ -2114,12 +2130,25 @@ func repeatedTraversal() rules.Operator {
 		runs := 0
 		for i := 0; i+1 < len(v); {
 			if v[i] == '.' && v[i+1] == '.' {
-				if n := traversalSep(v, i+2); n > 0 {
+				// A segment made only of dots is a walk however many dots it
+				// has. Win32 path normalization trims trailing dots from a
+				// segment, so "..." is ".." to some Windows backends; the
+				// NemesIIS probe against IIS/WSUS walked to WinSxS with eight
+				// of them. The count used to reset on the third dot, so
+				// "/.../.../" never reached two runs. Only a whole segment is
+				// read this way: "wait.../" and "v1.2...v1.3" are not segments.
+				end := i + 2
+				if segmentStart(v, i) {
+					for end < len(v) && v[end] == '.' {
+						end++
+					}
+				}
+				if n := traversalSep(v, end); n > 0 {
 					runs++
 					if runs >= 2 {
 						return true
 					}
-					i += 2 + n
+					i = end + n
 					continue
 				}
 				// A ".." ending the value is still a segment: "../.." walks two
@@ -2131,7 +2160,7 @@ func repeatedTraversal() rules.Operator {
 				// The separator *before* it is what keeps this narrow. Without
 				// that test "report..final.pdf" and "v1.2..v1.3" would end in a
 				// segment they do not contain.
-				if i+2 == len(v) && (i == 0 || traversalSep(v, i-1) > 0) {
+				if end == len(v) && segmentStart(v, i) {
 					runs++
 					if runs >= 2 {
 						return true
@@ -2144,6 +2173,19 @@ func repeatedTraversal() rules.Operator {
 		}
 		return false
 	}).WithLiterals("../..", `..\..`, "..%2f..", `..%5c..`, "..;")
+}
+
+// segmentStart reports whether i begins a path segment: the start of the value,
+// or a separator in any spelling traversalSep accepts immediately before it.
+func segmentStart(v []byte, i int) bool {
+	if i == 0 {
+		return true
+	}
+	if c := v[i-1]; c == '/' || c == '\\' {
+		return true
+	}
+	return i >= 3 && v[i-3] == '%' &&
+		((v[i-2] == '2' && v[i-1] == 'f') || (v[i-2] == '5' && v[i-1] == 'c'))
 }
 
 // traversalSep returns the length of a path separator at i, in the spellings
