@@ -64,6 +64,12 @@
     {"arg": "\"(!SP7CNU; !"},
     {"arg": "E\"8o;D;P^#^~C-kIn\\L*"},
     {"arg": "back to results; /search/results?page=2"},
-    {"arg": "see the {.exec} and {.save} sections of the HFS manual"}
+    {"arg": "see the {.exec} and {.save} sections of the HFS manual"},
+    {"arg": "D:\\photos\\08\\beach.jpg"},
+    {"arg": "C:\\data\\0\\report.csv"},
+    {"arg": "\\\\fileserver\\share\\0\\minutes.docx"},
+    {"arg": "the regex (\\0) backreference"},
+    {"arg": "s/(a)/\\0\\0/"},
+    {"arg": "printf(\"%s\\0\", s)"}
   ]
 }

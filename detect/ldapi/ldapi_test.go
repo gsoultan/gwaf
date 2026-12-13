@@ -25,7 +25,7 @@ func TestFilterInjectionIsDetected(t *testing.T) {
 		{"double close", "x))(|(cn=*", SignalInjectedClause},
 
 		// NUL truncation drops whatever the application appended.
-		{"literal nul", "admin\x00)(uid=*", SignalNullByte},
+		{"literal nul", "admin\x00)(uid=*", SignalEmbeddedNull},
 		{"escaped nul", `admin\00`, SignalNullByte},
 	}
 
