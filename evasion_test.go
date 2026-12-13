@@ -442,6 +442,8 @@ var evasions = []evasion{
 	// the whole argument for reading shell structure instead.
 	{name: "shelli/glob obfuscation", technique: "shell-expansion",
 		arg: "x; /???/c?t /etc/p?sswd"},
+	{name: "shelli/glob name, spelled directory", technique: "shell-expansion",
+		arg: "127.0.0.1;/usr/bin/wh??m?"},
 	{name: "shelli/base64 pipe", technique: "shell-expansion",
 		arg: "x; echo Y2F0IC9ldGMvcGFzc3dk|base64 -d|sh"},
 	{name: "shelli/or chain fetch", technique: "shell-expansion",

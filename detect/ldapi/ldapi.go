@@ -192,8 +192,8 @@ func (d *Detector) Analyze(value []byte) Verdict {
 		switch src[i] {
 		case '(':
 			depth++
-			// "(|", "(&", "(!" open a logical clause.
-			if i+1 < len(src) && isLogicalOp(src[i+1]) {
+			// "(|", "(&", "(!" open a logical clause -- when a filter follows.
+			if i+1 < len(src) && isLogicalOp(src[i+1]) && opensFilterList(src, i+1) {
 				mark(SignalInjectedClause, i, 2)
 			}
 		case ')':
@@ -201,8 +201,9 @@ func (d *Detector) Analyze(value []byte) Verdict {
 			if depth < minDepth {
 				minDepth = depth
 			}
-			// ")(" closes the clause the value sits in and opens another.
-			if i+1 < len(src) && src[i+1] == '(' {
+			// ")(" closes the clause the value sits in and opens another --
+			// when what it opens is a filter.
+			if i+1 < len(src) && src[i+1] == '(' && opensFilter(src, i+2) {
 				mark(SignalInjectedClause, i, 2)
 			}
 			// "*)" is the always-true presence filter, closing early.
@@ -236,6 +237,98 @@ func (d *Detector) Analyze(value []byte) Verdict {
 		}
 	}
 	return Verdict{Signals: sigs, Score: total, Span: span}
+}
+
+// A clause boundary only counts when the grammar continues after it.
+//
+// The pairs ")(", "(&", "(|" and "(!" are two bytes of punctuation, and random
+// text produces them: about one generated password in two hundred and fifty
+// drawn from every printable character ("h'(|sUG,^LZ.", "6)(*y-0KvhM}") was
+// blocked, and so was a share of every encrypted or compressed upload, whose
+// printable runs are exactly that kind of text. Nearly every such value is also
+// unbalanced, so the second half of the conviction came free.
+//
+// An injected clause is not two bytes, though. RFC 4515 says what has to come
+// next, and a payload that does not supply it is not a filter the directory
+// will parse: after "(&" or "(|" comes a filter list, which starts with "(" --
+// or ")" for the absolute true and false filters of RFC 4526, "(&)" and "(|)",
+// which is the classic "admin)(&)" bypass. After "(!" comes exactly one filter.
+// After ")(" comes a new filter: another logical operator, or an attribute
+// description and a match type. Whitespace is skipped because some servers
+// tolerate it, and a check that a lenient server would ignore is a bypass. A
+// value that ends straight after ")(&" or ")(|" counts, because the
+// application's template supplies what comes next.
+
+// opensFilterList reports whether the logical operator at i is followed by
+// what the grammar requires of it.
+func opensFilterList(src []byte, i int) bool {
+	op := src[i]
+	j := skipSpace(src, i+1)
+	if j >= len(src) {
+		// The value ends where the application's template resumes, and the
+		// template supplies what follows: "*)(&" relies on exactly that. It
+		// is only that payload when the operator opens a clause the value
+		// itself just started with ")(" -- a bare "q(!" at the end of a run
+		// of random bytes is not.
+		return i >= 2 && src[i-2] == ')'
+	}
+	switch src[j] {
+	case '(':
+		return true
+	case ')':
+		return op != '!'
+	}
+	return false
+}
+
+// opensFilter reports whether a filter begins at i, the byte after ")(".
+func opensFilter(src []byte, i int) bool {
+	j := skipSpace(src, i)
+	if j >= len(src) {
+		// ")(" with nothing after it opens nothing the value supplies.
+		return false
+	}
+	if isLogicalOp(src[j]) {
+		return opensFilterList(src, j)
+	}
+	if src[j] == '(' {
+		// "admin*)((|userPassword=*)": malformed by the RFC and still in
+		// every published payload list, so it is read as the attempt it is.
+		return true
+	}
+	start := j
+	for j < len(src) && isAttrByte(src[j]) {
+		j++
+	}
+	if j == start {
+		return false
+	}
+	j = skipSpace(src, j)
+	if j >= len(src) {
+		return false
+	}
+	switch src[j] {
+	case '=', ':':
+		// Equality, presence, substring, or extensible match ("cn:dn:=x").
+		return true
+	case '~', '>', '<':
+		return j+1 < len(src) && src[j+1] == '='
+	}
+	return false
+}
+
+// isAttrByte reports whether c can appear in an attribute description: a name
+// or a dotted OID, with ";option" suffixes.
+func isAttrByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+		(c >= '0' && c <= '9') || c == '-' || c == '.' || c == ';' || c == '_'
+}
+
+func skipSpace(src []byte, i int) int {
+	for i < len(src) && (src[i] == ' ' || src[i] == '\t') {
+		i++
+	}
+	return i
 }
 
 // isLogicalOp reports whether c is an LDAP filter logical operator.

@@ -231,6 +231,40 @@ func TestBenignTextPasses(t *testing.T) {
 	}
 }
 
+// TestGlobCommandNeedsAPath is the regression test for wildcards in random
+// punctuation reading as a hidden command name.
+//
+// The glob signal is for "/???/c?t", a command reached through a path whose
+// name was never typed. A glob without '/' is matched against the working
+// directory rather than PATH, so it hides nothing -- but the signal fired on any
+// token after a separator that was a quarter wildcards, and a generated
+// password ("6i5&Ap*md#*7") or a run of printable bytes in an encrypted upload
+// is exactly that.
+func TestGlobCommandNeedsAPath(t *testing.T) {
+	d := New()
+	for _, benign := range []string{
+		"6i5&Ap*md#*7",
+		"7ivs&*rV@*xw",
+		"up@Vvsu*WU#QDyu&**TY",
+		"I_QvJ&&??0G",
+		">)L&u?N?",
+		";9.&?7?{",
+	} {
+		if v := d.Analyze([]byte(benign)); v.Detected() {
+			t.Errorf("false positive on %q (score %d, signals %v)", benign, v.Score, v.Signals)
+		}
+	}
+	for _, attack := range []string{
+		"x; /???/c?t /etc/p?sswd",
+		"x|/b??/c?t /etc/passwd",
+		"x`/???/??/id`",
+	} {
+		if v := d.Analyze([]byte(attack)); !v.Detected() {
+			t.Errorf("missed %q (score %d, signals %v)", attack, v.Score, v.Signals)
+		}
+	}
+}
+
 // TestPositionIsWhatCounts is the design as a test: the same command name is
 // evidence after a separator and nothing at all without one.
 func TestPositionIsWhatCounts(t *testing.T) {
@@ -489,4 +523,43 @@ func TestCommandSinkParameterDefeatsStoredCommandLine(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestGlobbedNameInASpelledOutDirectory is the regression test for wildcard
+// obfuscation that keeps the directory and hides only the name.
+//
+// "/usr/bin/wh??m?" has too few wildcards for the density test that catches
+// "/???/c?t", so it reached the backend, which expanded it to whoami. The name
+// now counts when its glob matches a command the detector knows.
+func TestGlobbedNameInASpelledOutDirectory(t *testing.T) {
+	d := New()
+	for _, attack := range []string{
+		"x;/usr/bin/wh??m?",
+		"x&&/usr/bin/wh??m?",
+		"x|/bin/c?t /etc/passwd",
+		"x; /usr/bin/who*mi",
+		"x;/usr/bin/Wh??M?",
+		"x`/bin/n?",
+	} {
+		if v := d.Analyze([]byte(attack)); !v.Detected() {
+			t.Errorf("missed %q (score %d, signals %v)", attack, v.Score, v.Signals)
+		}
+	}
+	for _, benign := range []string{
+		"q=shoes&next=/search/results?",
+		"see; /docs/faq?",
+		"a; /files/report-2026?.pdf",
+		"x;./??ell.sh",
+		"x; /usr/bin/wh??m?x",
+		"x; /tmp/*",
+		// A generated password whose backslash one reading turns into a '/'.
+		"E8o;D;P^#^~C-kIn/L*",
+		"x;/",
+		"x;//",
+		"x;/*",
+	} {
+		if v := d.Analyze([]byte(benign)); v.Detected() {
+			t.Errorf("false positive on %q (score %d, signals %v)", benign, v.Score, v.Signals)
+		}
+	}
 }

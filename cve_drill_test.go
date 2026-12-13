@@ -227,6 +227,18 @@ var cveDrill = []cveCase{
 		note:   "The request is the installer's own form, byte for byte; whether a deployed site may still be installed is policy. Deny /core/install.php at the edge on a site that is already installed.",
 	},
 	{
+		cve: "CVE-2024-23692", name: "Rejetto HFS 2.x macro injection in search",
+		attack: drillReq{method: "GET", target: "/?n=%0A&cmd=ipconfig+/all&search=%25xxx%25url%25:%25password%25%7D%7B.exec%7C%7B.?cmd.%7D%7Ctimeout=15%7Cout=abc.%7D%7B.?n.%7D%7B.?n.%7DRESULT:%7B.?n.%7D%7B.%5Eabc.%7D====%7B.?n.%7D"},
+		benign: drillReq{method: "GET", target: "/?search=quarterly+report"},
+		want:   covStructural,
+	},
+	{
+		cve: "CVE-2014-6287", name: "Rejetto HFS 2.3 null-byte macro injection",
+		attack: drillReq{method: "GET", target: "/?search=%00%7B.exec%7Ccmd.exe+/c+whoami.%7D"},
+		benign: drillReq{method: "GET", target: "/?search=holiday+photos"},
+		want:   covStructural,
+	},
+	{
 		cve: "CVE-2026-119618", name: "Apache mod_http2 header-assignment race",
 		attack: drillReq{method: "GET", target: "/"},
 		benign: drillReq{method: "GET", target: "/"},
