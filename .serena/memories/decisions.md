@@ -2843,6 +2843,10 @@ Also: an *unbalanced* run order (old build always first) produced a phantom
 +13% on a change that was neutral. Alternate the order every round, or the
 comparison measures the order.
 
-Still open: the cheap fix has to live in the detector or in EscapeDecode, and
-`printf("%s\0", s)` additionally convicts through the string_concat reading,
-which resolves escapes inside quotes for every rule.
+Resolved 13 Dec 2026 in the detector instead: a NUL with more of the value
+after it (SignalEmbeddedNull, weight 3) corroborates rather than convicts,
+because a truncating NUL discards what follows it. A NUL that ends the value
+still convicts alone; "admin)%00x" still convicts through the unbalanced
+parenthesis. Zero cost on the benign benchmarks, and it also covers the quoted
+`printf("%s\0", s)` case the chain could not. A value that is only "\0" still
+blocks.
