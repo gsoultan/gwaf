@@ -48,7 +48,7 @@ func TestGeneratedPasswordsAreNotBlocked(t *testing.T) {
 	}{
 		// Bitwarden's default: no look-alike characters, eight symbols.
 		{"default symbols", "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*", 6},
-		{"every printable symbol", " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~", 34},
+		{"every printable symbol", " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~", 30},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			src := chanceSource(0x1234567)
@@ -84,8 +84,7 @@ func TestGeneratedPasswordsAreNotBlocked(t *testing.T) {
 // multipart file part, standing in for zip, encrypted and compressed uploads.
 //
 // Before the fixes, 51 of these 2,000 were blocked either way. What remains is mostly short shell command names after a
-// separator ("&w", ";ss"), an escaped NUL that the text chain decodes ("\0"),
-// and template-injection matches, each recorded for a later round.
+// separator ("&w", ";ss") and template-injection matches, each recorded for a later round.
 func TestRandomUploadsAreRarelyBlocked(t *testing.T) {
 	w := newWAF(t)
 	for _, tc := range []struct {
@@ -93,11 +92,11 @@ func TestRandomUploadsAreRarelyBlocked(t *testing.T) {
 		ceiling int
 		wrap    func(tx interface{ AddRequestHeader(string, string) }, p []byte) []byte
 	}{
-		{"raw body", 45, func(tx interface{ AddRequestHeader(string, string) }, p []byte) []byte {
+		{"raw body", 44, func(tx interface{ AddRequestHeader(string, string) }, p []byte) []byte {
 			tx.AddRequestHeader("Content-Type", "application/octet-stream")
 			return p
 		}},
-		{"multipart file", 45, func(tx interface{ AddRequestHeader(string, string) }, p []byte) []byte {
+		{"multipart file", 44, func(tx interface{ AddRequestHeader(string, string) }, p []byte) []byte {
 			tx.AddRequestHeader("Content-Type", "multipart/form-data; boundary=B")
 			b := []byte("--B\r\nContent-Disposition: form-data; name=\"up\"; filename=\"x.zip\"\r\n" +
 				"Content-Type: application/zip\r\n\r\n")

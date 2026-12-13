@@ -67,9 +67,17 @@ const (
 	// search wildcard on purpose.
 	SignalAlwaysTrueFilter
 
-	// SignalNullByte is an escaped or literal NUL, which truncates the filter
-	// in some client libraries and drops whatever the application appended.
+	// SignalNullByte is an escaped or literal NUL that ends the value, which
+	// truncates the filter in some client libraries and drops whatever the
+	// application appended.
 	SignalNullByte
+
+	// SignalEmbeddedNull is a NUL with more of the value after it. Truncation
+	// throws away what follows the NUL, so text the sender wrote after it is
+	// text they wrote to be discarded: it corroborates a filter break-out
+	// ("admin)%00x" still scores, with the unbalanced parenthesis) and does not
+	// convict alone. Alone it was most often not a NUL at all -- see weightOf.
+	SignalEmbeddedNull
 )
 
 // String implements fmt.Stringer so a decision can say what it saw.
@@ -92,6 +100,9 @@ func (s Signal) String() string {
 	}
 	if s&SignalNullByte != 0 {
 		add("null_byte")
+	}
+	if s&SignalEmbeddedNull != 0 {
+		add("embedded_null")
 	}
 	if len(out) == 0 {
 		return "none"
@@ -125,7 +136,15 @@ func weightOf(s Signal) int {
 	switch s {
 	case SignalNullByte:
 		return 5
-	case SignalInjectedClause:
+	case SignalInjectedClause, SignalEmbeddedNull:
+		// SignalEmbeddedNull is priced below a conviction because the rule's
+		// text chain decodes "\0" as C and JavaScript do, to a NUL, and "\0"
+		// is everywhere in ordinary values: a Windows folder named "0" or
+		// "08" (`D:\photos\08\beach.jpg`), a regex backreference, a printf
+		// format. No LDAP client reads "\0" as a NUL -- RFC 4515's escape is
+		// "\00" -- and a truncating NUL is the last thing a payload carries.
+		// Moving the rule off the shared chain fixed the same cases and cost
+		// 12-22% on the benign benchmarks; see .serena/memories/decisions.md.
 		return 3
 	case SignalUnbalancedParen:
 		return 2
@@ -134,6 +153,23 @@ func weightOf(s Signal) int {
 	default:
 		return 0
 	}
+}
+
+// nulSignal classifies a NUL whose bytes end just before j: SignalNullByte when
+// nothing but further NULs and whitespace follow it, SignalEmbeddedNull when the
+// value goes on.
+func nulSignal(src []byte, j int) Signal {
+	for j < len(src) {
+		switch {
+		case src[j] == 0, src[j] == ' ', src[j] == '\t', src[j] == '\r', src[j] == '\n':
+			j++
+		case src[j] == '\\' && j+2 < len(src) && src[j+1] == '0' && src[j+2] == '0':
+			j += 3
+		default:
+			return SignalEmbeddedNull
+		}
+	}
+	return SignalNullByte
 }
 
 // Verdict is the result of analysing one value.
@@ -211,12 +247,12 @@ func (d *Detector) Analyze(value []byte) Verdict {
 				mark(SignalAlwaysTrueFilter, i-1, 2)
 			}
 		case '\x00':
-			mark(SignalNullByte, i, 1)
+			mark(nulSignal(src, i+1), i, 1)
 		case '\\':
 			// "\00" is the escaped form, which several client libraries decode
 			// before building the filter.
 			if i+2 < len(src) && src[i+1] == '0' && src[i+2] == '0' {
-				mark(SignalNullByte, i, 3)
+				mark(nulSignal(src, i+3), i, 3)
 			}
 		case '=':
 			// "=*" is a presence filter: true for every entry that has the
