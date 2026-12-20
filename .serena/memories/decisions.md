@@ -2850,3 +2850,9 @@ still convicts alone; "admin)%00x" still convicts through the unbalanced
 parenthesis. Zero cost on the benign benchmarks, and it also covers the quoted
 `printf("%s\0", s)` case the chain could not. A value that is only "\0" still
 blocks.
+
+Follow-up 20 Dec 2026: an embedded NUL plus an unbalanced parenthesis still
+convicted about one random binary upload in 125 (a 4 KiB body holds ~16 NULs and
+never balances its parentheses). A mid-value NUL now counts only right after the
+")" that closed the clause, the one place truncation yields a valid filter.
+Random uploads blocked: 44 -> 29 in 2,000.
