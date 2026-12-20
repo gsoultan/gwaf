@@ -70,6 +70,7 @@
     {"arg": "\\\\fileserver\\share\\0\\minutes.docx"},
     {"arg": "the regex (\\0) backreference"},
     {"arg": "s/(a)/\\0\\0/"},
-    {"arg": "printf(\"%s\\0\", s)"}
+    {"arg": "printf(\"%s\\0\", s)"},
+    {"arg": "draft(v2\u0000final"}
   ]
 }

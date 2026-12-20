@@ -25,7 +25,8 @@ func TestFilterInjectionIsDetected(t *testing.T) {
 		{"double close", "x))(|(cn=*", SignalInjectedClause},
 
 		// NUL truncation drops whatever the application appended.
-		{"literal nul", "admin\x00)(uid=*", SignalEmbeddedNull},
+		{"literal nul", "admin\x00)(uid=*", SignalInjectedClause},
+		{"nul after a closed clause", "admin)\x00junk", SignalEmbeddedNull},
 		{"escaped nul", `admin\00`, SignalNullByte},
 	}
 
@@ -251,5 +252,28 @@ func BenchmarkAnalyzeAttack(b *testing.B) {
 	b.ReportAllocs()
 	for b.Loop() {
 		d.Analyze(v)
+	}
+}
+
+// TestBinaryNULsAreNotTruncation is the regression test for binary uploads
+// refused as LDAP injection: a 4 KiB random body carries about sixteen NULs and
+// never balances its parentheses, so an embedded NUL plus an unbalanced
+// parenthesis convicted roughly one upload in a hundred and fifty. A mid-value
+// NUL only truncates usefully right after the ")" that closed the clause.
+func TestBinaryNULsAreNotTruncation(t *testing.T) {
+	d := New()
+	for _, benign := range []string{
+		"PK\x03\x04\x14\x00\x00\x00\x08\x00(\xa1Z",
+		"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR(\x00\x10",
+		"a(b\x00c",
+	} {
+		if v := d.Analyze([]byte(benign)); v.Detected() {
+			t.Errorf("false positive on %q (score %d, signals %v)", benign, v.Score, v.Signals)
+		}
+	}
+	for _, attack := range []string{"admin)\x00junk", "*))\x00x", "admin)\\00x", "admin\x00", "admin\\00"} {
+		if v := d.Analyze([]byte(attack)); !v.Detected() {
+			t.Errorf("missed %q (score %d, signals %v)", attack, v.Score, v.Signals)
+		}
 	}
 }

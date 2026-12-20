@@ -72,11 +72,12 @@ const (
 	// application appended.
 	SignalNullByte
 
-	// SignalEmbeddedNull is a NUL with more of the value after it. Truncation
-	// throws away what follows the NUL, so text the sender wrote after it is
-	// text they wrote to be discarded: it corroborates a filter break-out
-	// ("admin)%00x" still scores, with the unbalanced parenthesis) and does not
-	// convict alone. Alone it was most often not a NUL at all -- see weightOf.
+	// SignalEmbeddedNull is a NUL with more of the value after it, right after
+	// a closing parenthesis. Truncation throws away what follows the NUL, so
+	// text the sender wrote after it is text they wrote to be discarded: it
+	// corroborates a filter break-out ("admin)%00x" still scores, with the
+	// unbalanced parenthesis) and does not convict alone. A NUL mid-value with
+	// no parenthesis before it scores nothing; see nulSignal.
 	SignalEmbeddedNull
 )
 
@@ -155,10 +156,18 @@ func weightOf(s Signal) int {
 	}
 }
 
-// nulSignal classifies a NUL whose bytes end just before j: SignalNullByte when
-// nothing but further NULs and whitespace follow it, SignalEmbeddedNull when the
-// value goes on.
-func nulSignal(src []byte, j int) Signal {
+// nulSignal classifies a NUL occupying src[at:j]: SignalNullByte when nothing
+// but further NULs and whitespace follow it, SignalEmbeddedNull when the value
+// goes on but the NUL closes a clause, and nothing otherwise.
+//
+// A NUL in the middle of a value truncates the filter only usefully when a
+// parenthesis right before it closed the clause the value sat in --
+// "admin)%00x" leaves "(&(uid=admin)" and drops the password test. Anywhere
+// else the truncated filter is malformed and the directory rejects it. Without
+// that requirement every binary upload, which is full of NULs and never has
+// balanced parentheses, scored an embedded NUL plus an unbalanced parenthesis
+// and was refused as LDAP injection.
+func nulSignal(src []byte, at, j int) Signal {
 	for j < len(src) {
 		switch {
 		case src[j] == 0, src[j] == ' ', src[j] == '\t', src[j] == '\r', src[j] == '\n':
@@ -166,7 +175,10 @@ func nulSignal(src []byte, j int) Signal {
 		case src[j] == '\\' && j+2 < len(src) && src[j+1] == '0' && src[j+2] == '0':
 			j += 3
 		default:
-			return SignalEmbeddedNull
+			if at > 0 && src[at-1] == ')' {
+				return SignalEmbeddedNull
+			}
+			return 0
 		}
 	}
 	return SignalNullByte
@@ -247,12 +259,12 @@ func (d *Detector) Analyze(value []byte) Verdict {
 				mark(SignalAlwaysTrueFilter, i-1, 2)
 			}
 		case '\x00':
-			mark(nulSignal(src, i+1), i, 1)
+			mark(nulSignal(src, i, i+1), i, 1)
 		case '\\':
 			// "\00" is the escaped form, which several client libraries decode
 			// before building the filter.
 			if i+2 < len(src) && src[i+1] == '0' && src[i+2] == '0' {
-				mark(nulSignal(src, i+3), i, 3)
+				mark(nulSignal(src, i, i+3), i, 3)
 			}
 		case '=':
 			// "=*" is a presence filter: true for every entry that has the
