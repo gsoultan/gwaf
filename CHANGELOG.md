@@ -6,6 +6,16 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **A plain SVG no longer convicts as cross-site scripting.** The XSS detector
+  priced an `<svg>` element as executing on its own, so a logo or icon made of
+  nothing but shapes was blocked by rule 3010/3910; gateon's benign corpus had
+  recorded the SVG upload as known debt at paranoia 1. An SVG executes only
+  through what it carries -- a script element, an `on*` handler, a
+  `javascript:` link, an `animate` or `set` -- and each of those is still a
+  signal at full weight. `svg` left the executing-tag list; the SVG-borne
+  vectors from the PortSwigger cheat sheet and the DOMPurify/mXSS write-ups are
+  pinned in `detect/xss/svg_test.go` and all still convict.
+
 - **Dot-only path segments count as traversal, and ASP.NET code in a path is
   refused (rule 4030 is new).** The NemesIIS probe against IIS/WSUS walks to
   the .NET webadmin page in WinSxS with `/.../` segments, which Win32 path
