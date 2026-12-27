@@ -16,6 +16,15 @@ semver, and the four extension interfaces are frozen hard.
   vectors from the PortSwigger cheat sheet and the DOMPurify/mXSS write-ups are
   pinned in `detect/xss/svg_test.go` and all still convict.
 
+- **An encoded question mark beside a script or configuration name in the path
+  is refused (rule 1019 is new).** Apache CVE-2024-38474 and the other
+  "Confusion Attacks" (added to CISA KEV in December 2026) use `%3F` to make
+  mod_rewrite drop what a rule appended: `/admin.php%3Fooo.php` passes a
+  `*.php` ACL and runs admin.php, `1.gif%3Fooo.php` hands an upload to PHP.
+  Core passed all of them. `IDEncodedQueryInPath` matches a decoded `?` in the
+  path directly after or before a server-side extension; slugs such as
+  `/wiki/Who%3F` and cache busters such as `app.js%3Fv=3` still pass.
+
 - **Dot-only path segments count as traversal, and ASP.NET code in a path is
   refused (rule 4030 is new).** The NemesIIS probe against IIS/WSUS walks to
   the .NET webadmin page in WinSxS with `/.../` segments, which Win32 path

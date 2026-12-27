@@ -63,10 +63,13 @@ const (
 	// The raw spelling of the same attack. 1005 matches "%00" before decoding,
 	// which is the spelling that does not work in a multipart header; this is
 	// the one that does. See nulname.go.
-	IDRawNullFilename   types.RuleID = 1018
-	IDTraversalRepeated types.RuleID = 1004
-	IDExposedArtifact   types.RuleID = 1006
-	IDBackupArtifact    types.RuleID = 1008
+	IDRawNullFilename types.RuleID = 1018
+	// A percent-encoded "?" in the path beside a script or configuration name:
+	// the truncation behind Apache CVE-2024-38474. See encodedquery.go.
+	IDEncodedQueryInPath types.RuleID = 1019
+	IDTraversalRepeated  types.RuleID = 1004
+	IDExposedArtifact    types.RuleID = 1006
+	IDBackupArtifact     types.RuleID = 1008
 
 	// 1007 is CRLFHeaderRule and is deliberately NOT here. It is the only rule
 	// needing a transform chain that keeps line breaks, and a chain nobody else
@@ -1021,6 +1024,18 @@ func requestRules() rules.Set {
 			Confidence: types.High,
 			Msg:        "ASP.NET server-side code in request path",
 			Tags:       []string{"rce", "aspnet", "owasp-a03"},
+		},
+		{
+			ID:         IDEncodedQueryInPath,
+			Phase:      types.PhaseRequestHeaders,
+			Targets:    []types.Target{{Kind: types.TargetRequestPath}},
+			Transforms: pathChain,
+			Op:         encodedQueryInPath(),
+			Actions:    []rules.Action{rules.Block},
+			Severity:   types.SeverityCritical,
+			Confidence: types.High,
+			Msg:        "Encoded query separator after a server-side file in request path",
+			Tags:       []string{"cve-2024-38474", "path-confusion", "owasp-a01"},
 		},
 		{
 			ID:         IDJNDIEnvironment,

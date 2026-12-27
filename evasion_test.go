@@ -159,6 +159,13 @@ var evasions = []evasion{
 	{name: "traversal/mixed separators", technique: "separator",
 		target: `/f?p=..\../etc/passwd`},
 
+	// ---- encoded query separator (Apache CVE-2024-38474) ----------------------
+	// mod_rewrite reads a decoded "?" as the start of the query and drops what
+	// the rule appended after it.
+	{name: "pathconf/encoded query acl bypass", technique: "path-confusion", target: "/admin.php%3Fooo.php"},
+	{name: "pathconf/encoded query handler", technique: "path-confusion", target: "/upload/1.gif%3fooo.php"},
+	{name: "pathconf/encoded query docroot", technique: "path-confusion", target: "/user/orange%2Fsecret.yml%3F"},
+
 	// ---- UTF-7 (CVE-2026-21876) --------------------------------------------
 	// Inert bytes to a matcher; "<script>" to anything that decodes UTF-7.
 	{name: "xss/utf7 script tag", technique: "utf7",
@@ -1258,6 +1265,11 @@ var benignTraffic = []benignCase{
 	// Sentence containing a URL in a sink-named parameter: the operator anchors
 	// at the start precisely so a destination is a destination and not prose.
 	{name: "sentence in redirect param", target: "/login?redirect=see%20https://example.com%20first"},
+	// An encoded question mark is ordinary in a slug or a cache-busting suffix;
+	// rule 1019 reads it only beside a script or configuration file name.
+	{name: "question in wiki slug", target: "/wiki/Who%3F"},
+	{name: "encoded cache buster", target: "/static/app.js%3Fv=3"},
+	{name: "question after a document", target: "/faq/what-is-new%3F.html"},
 	// A logo upload made of shapes alone; an <svg> executes only through what
 	// it carries.
 	{name: "inline svg icon", body: `{"icon":"<svg viewBox=\"0 0 16 16\"><title>Download</title><path d=\"M8 1v10\"/></svg>"}`},
@@ -1590,6 +1602,10 @@ var declaredClasses = map[string]int{
 	"hdrinj":    3,
 	"scripturi": 5,
 	"formula":   5,
+
+	// Path confusion: a decoded "?" that mod_rewrite reads as the start of the
+	// query and truncates on (Apache CVE-2024-38474, rule 1019).
+	"pathconf": 3,
 }
 
 // classOf returns the attack class a case belongs to, taken from its name.
