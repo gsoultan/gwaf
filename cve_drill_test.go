@@ -266,6 +266,24 @@ var cveDrill = []cveCase{
 		want:   covEmbedder,
 		note:   "Inside the encrypted SSH session; no HTTP request exists. gateon ADR 0084 enforces IP filters on SSH routes.",
 	},
+	{
+		cve: "CVE-2024-38474", name: "Apache mod_rewrite encoded question mark (KEV, Dec 2026)",
+		attack: drillReq{method: "GET", target: "/admin.php%3Fooo.php"},
+		benign: drillReq{method: "GET", target: "/wiki/Who%3F"},
+		want:   covStructural,
+	},
+	{
+		cve: "CVE-2025-4123", name: "Grafana open redirect through an encoded backslash (KEV, Dec 2026)",
+		attack: drillReq{method: "GET", target: `/public/..%2F%5Cevil.example%2F%3F%2F..%2F..`},
+		benign: drillReq{method: "GET", target: "/public/build/app.js"},
+		want:   covStructural,
+	},
+	{
+		cve: "CVE-2025-46337", name: "ADOdb pg_insert_id table-name SQL injection (KEV, Dec 2026)",
+		attack: drillReq{method: "GET", target: "/report.php?table=users';SELECT+pg_sleep(5)--"},
+		benign: drillReq{method: "GET", target: "/report.php?table=users"},
+		want:   covStructural,
+	},
 }
 
 func drillWAFs(t *testing.T) (core, full *gwaf.WAF) {
