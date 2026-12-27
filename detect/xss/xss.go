@@ -20,8 +20,8 @@
 //
 // What is dangerous is a small, enumerable set of structures:
 //
-//   - a tag that executes on insertion — script, iframe, object, svg, and the
-//     handful of others browsers run without interaction;
+//   - a tag that executes on insertion — script, iframe, object, embed, and
+//     the handful of others browsers run without interaction;
 //   - an event-handler attribute, which is how a harmless tag like img becomes
 //     a payload;
 //   - a scheme that executes — javascript:, vbscript:, data:text/html;
@@ -51,7 +51,7 @@ type Signal uint16
 // Signals.
 const (
 	// SignalExecutingTag is a tag browsers run on insertion: script, iframe,
-	// object, embed, svg, and similar. Ordinary user markup does not contain
+	// object, embed, and similar. Ordinary user markup does not contain
 	// these; ordinary user markup contains b, i, em, a, p.
 	SignalExecutingTag Signal = 1 << iota
 
@@ -193,9 +193,18 @@ const Threshold = 5
 // Deliberately excludes the tags people actually write in comment fields — b,
 // i, em, strong, p, a, code, pre, ul, li. An <a> becomes dangerous through its
 // href scheme, which SignalScriptURI covers, not through being an <a>.
+//
+// svg is deliberately absent. An <svg> element is a drawing; it executes only
+// through what it carries — a script element, an on* handler, a javascript:
+// link, an animate or set that rewrites an attribute — and every one of those
+// is a signal here in its own right. Pricing the <svg> tag itself at full
+// weight convicted every logo and icon upload made of nothing but shapes,
+// which is the false positive gateon's benign corpus had recorded as debt.
+// The SVG-borne vectors from the PortSwigger cheat sheet and the
+// DOMPurify/mXSS write-ups are pinned in svg_test.go and all still convict.
 var executingTags = map[string]bool{
 	"script": true, "iframe": true, "object": true, "embed": true,
-	"applet": true, "svg": true, "math": true, "base": true,
+	"applet": true, "math": true, "base": true,
 	"meta": true, "link": true, "style": true, "frame": true,
 	"frameset": true, "isindex": true, "portal": true,
 	"animate": true, "set": true, "handler": true,

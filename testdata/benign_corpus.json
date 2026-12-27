@@ -71,6 +71,9 @@
     {"arg": "the regex (\\0) backreference"},
     {"arg": "s/(a)/\\0\\0/"},
     {"arg": "printf(\"%s\\0\", s)"},
-    {"arg": "draft(v2\u0000final"}
+    {"arg": "draft(v2\u0000final"},
+    {"arg": "<svg width=\"32\" height=\"32\" viewBox=\"0 0 32 32\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><rect width=\"32\" height=\"32\" rx=\"6\" fill=\"#1E293B\"/><circle cx=\"16\" cy=\"16\" r=\"6\" fill=\"#38BDF8\"/></svg>"},
+    {"arg": "<svg role=\"img\" aria-labelledby=\"t\" viewBox=\"0 0 16 16\"><title id=\"t\">Download</title><path d=\"M8 1v10M3 7l5 5 5-5\"/></svg>"},
+    {"arg": "<svg viewBox=\"0 0 10 10\"><a href=\"https://example.com/\"><rect width=\"10\" height=\"10\"/></a></svg>"}
   ]
 }

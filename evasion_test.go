@@ -1258,6 +1258,9 @@ var benignTraffic = []benignCase{
 	// Sentence containing a URL in a sink-named parameter: the operator anchors
 	// at the start precisely so a destination is a destination and not prose.
 	{name: "sentence in redirect param", target: "/login?redirect=see%20https://example.com%20first"},
+	// A logo upload made of shapes alone; an <svg> executes only through what
+	// it carries.
+	{name: "inline svg icon", body: `{"icon":"<svg viewBox=\"0 0 16 16\"><title>Download</title><path d=\"M8 1v10\"/></svg>"}`},
 }
 
 // sortedKeys returns a map's keys in order, so a report reads the same twice.
