@@ -14,7 +14,7 @@ replace github.com/gsoultan/gwaf/test/conformance => ../conformance
 replace github.com/gsoultan/gwaf/seclang => ../../seclang
 
 require (
-	github.com/corazawaf/coraza/v3 v3.8.2
+	github.com/corazawaf/coraza/v3 v3.9.0
 	github.com/gsoultan/gwaf v0.0.0
 	github.com/gsoultan/gwaf/middleware v0.0.0-00010101000000-000000000000
 	github.com/gsoultan/gwaf/test/conformance v0.0.0-00010101000000-000000000000
