@@ -93,8 +93,8 @@ func TestRecordIsBoundedRegardlessOfInput(t *testing.T) {
 			if err := json.Unmarshal(buf.Bytes(), &back); err != nil {
 				t.Fatalf("record is not valid JSON: %v", err)
 			}
-			if d.Blocked() && back["rule_id"] == nil {
-				t.Error("a blocking decision produced a record with no rule ID")
+			if d.RuleID() != 0 && back["rule_id"] == nil {
+				t.Error("a rule decided and the record does not name it")
 			}
 		})
 	}

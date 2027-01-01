@@ -143,9 +143,15 @@ type Transaction struct {
 	framingConflict string
 
 	// oversizeKey and oversizeLen record the first value that exceeded the
-	// per-value ceiling and was therefore not inspected at all.
+	// per-value ceiling and was therefore not inspected at all. A value that
+	// has no key is named after its target, and the length says whether there
+	// is one.
 	oversizeKey string
 	oversizeLen int
+
+	// arenaFull records that a value was left out because the transaction had
+	// no memory left for it.
+	arenaFull bool
 
 	// violation records the first schema violation seen, so the request is
 	// rejected with the reason rather than merely failing to match a rule.
@@ -207,6 +213,7 @@ func (tx *Transaction) reset(rs *rules.Ruleset) {
 	tx.framingConflict = ""
 	tx.oversizeKey = ""
 	tx.oversizeLen = 0
+	tx.arenaFull = false
 	tx.resolvers = tx.resolvers[:0]
 	tx.bodyStart = -1
 	tx.queryEnd = -1
@@ -1383,9 +1390,6 @@ func (tx *Transaction) ProcessRequestHeaders() Decision {
 	if tx.framingConflict != "" {
 		return tx.framingAmbiguous()
 	}
-	if tx.oversizeKey != "" {
-		return tx.oversizeExceeded()
-	}
 	if d, rejected := tx.schemaViolation(); rejected {
 		return d
 	}
@@ -1608,7 +1612,7 @@ func (tx *Transaction) ProcessResponseBody() Decision {
 // arena, under the same value-length ceiling recordFieldBytes applies.
 func (tx *Transaction) recordResponseBody() {
 	if int(tx.respBodySpan.Len) > tx.waf.cfg.limits.MaxValueLen {
-		tx.noteOversize(responseBodyKey, int(tx.respBodySpan.Len))
+		tx.noteOversize(types.TargetResponseBody, responseBodyKey, int(tx.respBodySpan.Len))
 		return
 	}
 	tx.appendValue(types.Target{Kind: types.TargetResponseBody}, tx.respKeySpan, tx.respBodySpan, false)
@@ -1674,23 +1678,15 @@ func (tx *Transaction) ProcessRequestBody() Decision {
 	if tx.argCount > tx.waf.cfg.limits.MaxArgs {
 		return tx.limitExceeded("argument count")
 	}
-	// Built before the oversize check, because ARGS_JOINED can itself be the
-	// value that is too large to inspect.
 	if !tx.deriveHeaderViews() {
 		return tx.limitExceeded("cookie count")
 	}
 	tx.deriveBodyViews()
-	if tx.oversizeKey != "" {
-		return tx.oversizeExceeded()
-	}
 	// A structured body that failed to parse was inspected whole as a fallback,
 	// which is safe but imprecise: schema validation cannot apply to fields that
 	// were never extracted. The reason travels with the decision so an operator
 	// can distinguish "analysed and clean" from "could not be structured",
 	// rather than the difference being invisible.
-	if tx.undecodable != "" {
-		return tx.undecodableBody()
-	}
 	if tx.bodyErr != nil {
 		tx.bodyParseFailed = tx.bodyErr.Error()
 	}
@@ -1720,15 +1716,17 @@ func (tx *Transaction) addValueBytes(target types.Target, key string, value []by
 // representation it already has.
 func (tx *Transaction) recordString(target types.Target, key, value string, inert bool) {
 	if len(value) > tx.waf.cfg.limits.MaxValueLen {
-		tx.noteOversize(key, len(value))
+		tx.noteOversize(target.Kind, key, len(value))
 		return
 	}
 	keySpan, ok := tx.arena.AppendString(key)
 	if !ok {
+		tx.arenaFull = true
 		return
 	}
 	dataSpan, ok := tx.arena.AppendString(value)
 	if !ok {
+		tx.arenaFull = true
 		return
 	}
 	tx.appendValue(target, keySpan, dataSpan, inert)
@@ -1736,15 +1734,17 @@ func (tx *Transaction) recordString(target types.Target, key, value string, iner
 
 func (tx *Transaction) recordBytes(target types.Target, key string, value []byte, inert bool) {
 	if len(value) > tx.waf.cfg.limits.MaxValueLen {
-		tx.noteOversize(key, len(value))
+		tx.noteOversize(target.Kind, key, len(value))
 		return
 	}
 	keySpan, ok := tx.arena.AppendString(key)
 	if !ok {
+		tx.arenaFull = true
 		return
 	}
 	dataSpan, ok := tx.arena.Append(value)
 	if !ok {
+		tx.arenaFull = true
 		return
 	}
 	tx.appendValue(target, keySpan, dataSpan, inert)
@@ -1789,6 +1789,7 @@ func (tx *Transaction) recordArgName(parent, key []byte) {
 	}
 	dataSpan, buf, ok := tx.arena.Alloc(total)
 	if !ok {
+		tx.arenaFull = true
 		return
 	}
 	n := copy(buf, parent)
@@ -1819,15 +1820,17 @@ func isPositionalKey(key []byte) bool {
 // converting every field name to a string.
 func (tx *Transaction) recordFieldBytes(kind types.TargetKind, key, value []byte, inert bool) {
 	if len(value) > tx.waf.cfg.limits.MaxValueLen {
-		tx.noteOversize(string(key), len(value))
+		tx.noteOversize(kind, string(key), len(value))
 		return
 	}
 	keySpan, ok := tx.arena.Append(key)
 	if !ok {
+		tx.arenaFull = true
 		return
 	}
 	dataSpan, ok := tx.arena.Append(value)
 	if !ok {
+		tx.arenaFull = true
 		return
 	}
 	tx.appendValue(types.Target{Kind: kind}, keySpan, dataSpan, inert)
@@ -1952,8 +1955,11 @@ func (tx *Transaction) recordNestedBase64(kind types.TargetKind, key, value []by
 // The value is dropped and the breach is raised at the next phase boundary, so
 // the deployment's fail mode decides rather than the outcome being silently
 // "clean".
-func (tx *Transaction) noteOversize(key string, size int) {
-	if tx.oversizeKey == "" {
+func (tx *Transaction) noteOversize(kind types.TargetKind, key string, size int) {
+	if tx.oversizeLen == 0 {
+		if key == "" {
+			key = kind.String()
+		}
 		tx.oversizeKey = key
 		tx.oversizeLen = size
 	}
@@ -2146,6 +2152,17 @@ func (tx *Transaction) runPhase(phase types.Phase) Decision {
 
 	if tx.score >= tx.waf.cfg.threshold {
 		return tx.finish(tx.blockDecision(ReasonThreshold, 0, tx.highestHit()))
+	}
+
+	// Asked last, so that an attack in the part that was read is refused even by
+	// a deployment that fails open, whose padding would otherwise buy it a pass.
+	switch {
+	case tx.undecodable != "":
+		return tx.undecodableBody()
+	case tx.oversizeLen > 0:
+		return tx.oversizeExceeded()
+	case tx.arenaFull:
+		return tx.limitExceeded("request memory")
 	}
 
 	return allow(ReasonNoMatch, tx.score, tx.evaluated)

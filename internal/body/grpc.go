@@ -109,6 +109,9 @@ type GRPCFrame struct {
 // because a message nobody could read has not been shown to be clean — the same
 // rule the Content-Encoding path follows.
 //
+// limit bounds the decompressed frames together, not each one: 256 frames that
+// each unpacked to the whole limit would be 256 times what it promises.
+//
 // dst is reused scratch for decompression; the returned frames may point into
 // it, so the caller must copy anything it retains.
 func UnframeGRPC(dst []byte, data []byte, enc Encoding, limit int) ([]GRPCFrame, []byte, error) {
@@ -119,6 +122,7 @@ func UnframeGRPC(dst []byte, data []byte, enc Encoding, limit int) ([]GRPCFrame,
 	var out []GRPCFrame
 	var firstErr error
 	scratch := dst
+	left := limit
 
 	for i := 0; i < len(data); {
 		if i+grpcHeaderLen > len(data) {
@@ -156,8 +160,14 @@ func UnframeGRPC(dst []byte, data []byte, enc Encoding, limit int) ([]GRPCFrame,
 
 		// Each frame decompresses into its own copy, because the next frame
 		// would otherwise overwrite it before anything had inspected it.
-		decoded, err := Decompress(scratch, payload, enc, limit)
+		decoded, err := []byte(nil), ErrDecompressionBomb
+		if left > 0 {
+			decoded, err = Decompress(scratch, payload, enc, left)
+		}
 		if err != nil {
+			// One unreadable frame settles the request. Unpacking the rest would
+			// only be work, and a failed attempt does not say how much it took.
+			left = 0
 			out = append(out, GRPCFrame{Compressed: true})
 			if firstErr == nil {
 				firstErr = err
@@ -167,6 +177,7 @@ func UnframeGRPC(dst []byte, data []byte, enc Encoding, limit int) ([]GRPCFrame,
 			}
 			continue
 		}
+		left -= len(decoded)
 		scratch = decoded[:0]
 		out = append(out, GRPCFrame{
 			Payload:    append([]byte(nil), decoded...),
