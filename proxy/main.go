@@ -43,6 +43,7 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
+	"mime"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -120,47 +121,9 @@ func run(args []string) error {
 
 	logger := newLogger(o.logJSON)
 
-	target, err := url.Parse(o.upstream)
+	handler, err := newHandler(o, logger)
 	if err != nil {
-		return fmt.Errorf("invalid -upstream %q: %w", o.upstream, err)
-	}
-	if target.Scheme != "http" && target.Scheme != "https" {
-		return fmt.Errorf("-upstream must be http or https, got %q", target.Scheme)
-	}
-
-	// The WAF. Detection is entirely the library's; the only things set here are
-	// the operator's deployment choices, each mapped to a documented option.
-	wafOpts := []gwaf.Option{
-		gwaf.WithLogger(logger),
-		gwaf.WithBlockStatus(o.blockStatus),
-	}
-	if o.detectOnly {
-		wafOpts = append(wafOpts, gwaf.WithMode(gwaf.DetectionOnly))
-	}
-	if o.failOpen {
-		wafOpts = append(wafOpts, gwaf.WithFailMode(gwaf.FailOpen))
-	}
-	waf, err := gwaf.New(wafOpts...)
-	if err != nil {
-		return fmt.Errorf("building waf: %w", err)
-	}
-
-	// The reverse proxy. httputil streams both directions and never buffers,
-	// which is exactly gwaf's "never hold a response" invariant -- so response
-	// inspection is opt-in and off here unless the operator asks for it.
-	rp := newReverseProxy(target, o.upstreamTimeo, logger)
-
-	mwOpts := []middleware.Option{
-		middleware.WithBlockHandler(blockHandler(o, logger)),
-		middleware.OnDecision(decisionLogger(o, logger)),
-	}
-	if o.inspectResp > 0 {
-		mwOpts = append(mwOpts, middleware.WithResponseInspection(o.inspectResp))
-	}
-
-	var handler http.Handler = middleware.HTTP(waf, mwOpts...)(rp)
-	if o.healthPath != "" {
-		handler = withHealth(o.healthPath, handler)
+		return err
 	}
 
 	srv := &http.Server{
@@ -180,6 +143,79 @@ func run(args []string) error {
 		"fail", failName(o.failOpen), "tls", o.tlsCert != "")
 
 	return serve(srv, o, logger)
+}
+
+// newHandler assembles everything a request passes through.
+func newHandler(o options, logger *slog.Logger) (http.Handler, error) {
+	target, err := url.Parse(o.upstream)
+	if err != nil {
+		return nil, fmt.Errorf("invalid -upstream %q: %w", o.upstream, err)
+	}
+	if target.Scheme != "http" && target.Scheme != "https" {
+		return nil, fmt.Errorf("-upstream must be http or https, got %q", target.Scheme)
+	}
+
+	// The WAF. Detection is entirely the library's; the only things set here are
+	// the operator's deployment choices, each mapped to a documented option.
+	wafOpts := []gwaf.Option{
+		gwaf.WithLogger(logger),
+		gwaf.WithBlockStatus(o.blockStatus),
+	}
+	if o.detectOnly {
+		wafOpts = append(wafOpts, gwaf.WithMode(gwaf.DetectionOnly))
+	}
+	if o.failOpen {
+		wafOpts = append(wafOpts, gwaf.WithFailMode(gwaf.FailOpen))
+	}
+	waf, err := gwaf.New(wafOpts...)
+	if err != nil {
+		return nil, fmt.Errorf("building waf: %w", err)
+	}
+
+	// The reverse proxy. httputil streams both directions and never buffers,
+	// which is exactly gwaf's "never hold a response" invariant -- so response
+	// inspection is opt-in and off here unless the operator asks for it.
+	var upstream http.Handler = newReverseProxy(target, o.upstreamTimeo, logger)
+
+	mwOpts := []middleware.Option{
+		middleware.WithBlockHandler(blockHandler(o, logger)),
+		middleware.OnDecision(decisionLogger(o, logger)),
+	}
+	if o.inspectResp > 0 {
+		mwOpts = append(mwOpts, middleware.WithResponseInspection(o.inspectResp))
+		upstream = readable(upstream)
+	}
+
+	var handler http.Handler = middleware.HTTP(waf, mwOpts...)(upstream)
+	if o.healthPath != "" {
+		handler = withHealth(o.healthPath, handler)
+	}
+	return handler, nil
+}
+
+// readable hands the middleware responses it can inspect. ReverseProxy flushes
+// each piece of a response without a Content-Length, and a flush ends the
+// holding, so most generated pages went out unread. Only an event stream needs
+// the flush. Nor can gwaf read brotli or zstd, so the client's Accept-Encoding
+// stays here; the transport then asks for gzip and undoes it.
+func readable(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r = r.Clone(r.Context())
+		r.Header.Del("Accept-Encoding")
+		next.ServeHTTP(heldWriter{w}, r)
+	})
+}
+
+type heldWriter struct{ http.ResponseWriter }
+
+// Unwrap keeps Hijack, and so WebSocket upgrades, in reach.
+func (w heldWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w heldWriter) Flush() {
+	switch t, _, _ := mime.ParseMediaType(w.Header().Get("Content-Type")); {
+	case t == "text/event-stream", strings.HasPrefix(t, "application/grpc"):
+		_ = http.NewResponseController(w.ResponseWriter).Flush()
+	}
 }
 
 // serve runs the server and shuts it down gracefully on SIGINT/SIGTERM, so an

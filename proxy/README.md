@@ -66,7 +66,7 @@ and know that is the choice you made.
 
 ## What this is not
 
-It is **tier 3** in [CLAUDE.md](../CLAUDE.md) §1: pure glue, ~325 lines, capped
+It is **tier 3** in [CLAUDE.md](../CLAUDE.md) §1: pure glue, ~360 lines, capped
 at ~500. Every line parses a flag, builds a gwaf option, or wires `net/http`. It
 has **no detection logic, no rules of its own, no config file it discovers, no
 plugin system, and no metrics endpoint**.
@@ -85,7 +85,9 @@ library is complete enough to build one on.
 
 - **Never buffers by default.** Requests and responses stream, which keeps
   server-sent events and time-to-first-byte intact. Response inspection is
-  explicit opt-in via `-response-inspection`.
+  explicit opt-in via `-response-inspection`, which holds every response up to
+  that size except event streams and gRPC, and keeps the client's
+  `Accept-Encoding` from the upstream so that the body can be read.
 - **`X-Forwarded-*` are set from the observed connection**, overwriting whatever
   the client sent, so a client cannot forge its own address into the upstream's
   logs or access rules.

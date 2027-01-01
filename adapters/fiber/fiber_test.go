@@ -161,3 +161,63 @@ func TestOnDecisionSeesEveryRequest(t *testing.T) {
 		t.Errorf("OnDecision fired %d times, want at least 2", seen)
 	}
 }
+
+// TestBlockedResponseIsReplacedWhole: the refusal kept the handler's cookies and
+// was never reported.
+func TestBlockedResponseIsReplacedWhole(t *testing.T) {
+	w, err := gwaf.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seen []bool
+	app := fiberapp.New(fiberapp.Config{DisableStartupMessage: true})
+	app.Use(func(c *fiberapp.Ctx) error {
+		c.Set("X-Request-Id", "42")
+		return c.Next()
+	})
+	app.Use(gwaffiber.Middleware(w, gwaffiber.Config{
+		InspectResponse: true,
+		OnDecision:      func(_ *fiberapp.Ctx, d gwaf.Decision) { seen = append(seen, d.Blocked()) },
+	}))
+	app.Get("/key", func(c *fiberapp.Ctx) error {
+		c.Set("Set-Cookie", "session=abc")
+		return c.SendString("-----BEGIN RSA PRIVATE KEY-----\nMIIEow...\n")
+	})
+	resp, err := app.Test(httptest.NewRequest(http.MethodGet, "/key", nil), -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || resp.Header.Get("X-Request-Id") != "42" {
+		t.Errorf("got %d with headers %v", resp.StatusCode, resp.Header)
+	}
+	if v := resp.Header.Get("Set-Cookie"); v != "" {
+		t.Errorf("Set-Cookie: %s survived from the blocked response", v)
+	}
+	if len(seen) != 1 || !seen[0] {
+		t.Errorf("reported %v, want the block once", seen)
+	}
+}
+
+// TestLargeAndStreamedResponsesPass: over the limit gwaf answers that it could
+// not inspect, which refused every large download.
+func TestLargeAndStreamedResponsesPass(t *testing.T) {
+	w, err := gwaf.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := fiberapp.New(fiberapp.Config{DisableStartupMessage: true})
+	app.Use(gwaffiber.Middleware(w, gwaffiber.Config{InspectResponse: true}))
+	large := strings.Repeat("x", 3<<20)
+	app.Get("/large", func(c *fiberapp.Ctx) error { return c.SendString(large) })
+	app.Get("/stream", func(c *fiberapp.Ctx) error {
+		c.Context().SetBodyStream(strings.NewReader("streamed"), -1)
+		return nil
+	})
+	if code, body := do(t, app, httptest.NewRequest(http.MethodGet, "/large", nil)); code != 200 || body != large {
+		t.Errorf("large: got %d and %d bytes", code, len(body))
+	}
+	if code, body := do(t, app, httptest.NewRequest(http.MethodGet, "/stream", nil)); code != 200 || body != "streamed" {
+		t.Errorf("stream: got %d %q", code, body)
+	}
+}
