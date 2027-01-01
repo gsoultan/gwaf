@@ -3,6 +3,7 @@
 //! What a rule is made of.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::fmt;
 use std::sync::Arc;
 
@@ -106,6 +107,7 @@ pub struct EvalContext<'a> {
     /// The request's Host header is not a substitute: the client writes it.
     pub origins: &'a [String],
     pub(crate) values: Values<'a>,
+    pub(crate) scratch: Option<&'a RefCell<Vec<u8>>>,
 }
 
 impl<'a> EvalContext<'a> {
@@ -117,6 +119,20 @@ impl<'a> EvalContext<'a> {
             key: &[],
             origins: &[],
             values: Values::default(),
+            scratch: None,
+        }
+    }
+
+    /// Lends `f` an empty buffer that keeps its memory for the next call, for an
+    /// operator that has to rewrite a value to test it.
+    pub fn with_scratch<R>(&self, f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
+        match self.scratch.map(RefCell::try_borrow_mut) {
+            Some(Ok(mut buf)) => {
+                buf.clear();
+                f(&mut buf)
+            }
+            // An operator that calls another from inside `f`.
+            _ => f(&mut Vec::new()),
         }
     }
 

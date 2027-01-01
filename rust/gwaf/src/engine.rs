@@ -3,6 +3,8 @@
 //! Runs a phase of a ruleset over the values of a request.
 
 use crate::exception::{Exception, Subject};
+use std::cell::RefCell;
+
 use crate::fuel::{Exhausted, FuelMeter, cost};
 use crate::prefilter::{Scratch, Transformed};
 use crate::readings::{Reading, Readings};
@@ -100,6 +102,8 @@ impl Findings {
 pub(crate) struct Evaluator {
     readings: Readings,
     scratch: Scratch,
+    /// What operators rewrite values in.
+    rewritten: RefCell<Vec<u8>>,
 }
 
 /// Why a group's visit ended evaluation early.
@@ -161,6 +165,7 @@ impl Evaluator {
             key: v.key,
             origins: scope.origins,
             values,
+            scratch: Some(&self.rewritten),
         };
         let visit = Visit {
             rules,
@@ -194,7 +199,7 @@ impl Evaluator {
 
     /// The bytes held for reuse.
     pub(crate) fn retained(&self) -> usize {
-        self.readings.retained() + self.scratch.retained()
+        self.readings.retained() + self.scratch.retained() + self.rewritten.borrow().capacity()
     }
 }
 

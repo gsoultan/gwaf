@@ -67,3 +67,32 @@ pub(crate) fn find_fold(haystack: &[u8], needle: &[u8]) -> Option<usize> {
                 .is_some_and(|tail| tail.eq_ignore_ascii_case(rest))
         })
 }
+
+/// Every place `needle`, already lower case, occurs in `v`, folding ASCII case,
+/// with what follows it.
+pub(crate) fn occurrences<'a>(
+    v: &'a [u8],
+    needle: &'a [u8],
+) -> impl Iterator<Item = (usize, &'a [u8])> {
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        let at = from + find_fold(v.get(from..)?, needle)?;
+        from = at + 1;
+        Some((at, v.get(at + needle.len()..)?))
+    })
+}
+
+/// Whether `v` contains any of `needles`, already lower case, folding ASCII case.
+pub(crate) fn contains_fold(v: &[u8], needles: &[&str]) -> bool {
+    needles.iter().any(|n| find_fold(v, n.as_bytes()).is_some())
+}
+
+/// What follows `prefix` in `v`, if `v` starts with it, folding ASCII case.
+pub(crate) fn strip_prefix_fold<'a>(v: &'a [u8], prefix: &[u8]) -> Option<&'a [u8]> {
+    let (start, rest) = v.split_at_checked(prefix.len())?;
+    start.eq_ignore_ascii_case(prefix).then_some(rest)
+}
+
+pub(crate) fn ends_with_any(v: &[u8], suffixes: &[&str]) -> bool {
+    suffixes.iter().any(|s| v.ends_with(s.as_bytes()))
+}
