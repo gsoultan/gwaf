@@ -16,6 +16,7 @@ use std::borrow::Cow;
 
 use self::token::{Context, Kind, MAX_TOKENS, Name, OS_ACCESS, Token, is_space, tokenize};
 use super::{Detector, Lower, Verdict, literals};
+use crate::text::positions;
 use crate::types::Span;
 
 signals! {
@@ -161,7 +162,7 @@ fn analyze_with<'a>(tokens: &mut [Token<'a>], value: &'a [u8]) -> Verdict<Signal
 fn has_welded_connector(v: &[u8]) -> bool {
     // The quotes in order, each with the one after it.
     let mut open: Option<usize> = None;
-    for (i, _) in v.iter().enumerate().filter(|&(_, &c)| is_quote(c)) {
+    for i in positions(v, is_quote) {
         let Some(start) = open.replace(i) else {
             continue;
         };

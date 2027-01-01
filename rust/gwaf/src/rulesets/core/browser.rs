@@ -5,7 +5,7 @@
 
 use crate::op::Func;
 use crate::rulesets::test;
-use crate::text::{contains_fold, occurrences, strip_prefix_fold};
+use crate::text::{contains_fold, occurrences, positions, strip_prefix_fold};
 
 /// A script URI that calls something. The scheme alone is what every article
 /// about this attack contains.
@@ -13,12 +13,11 @@ pub(super) fn script_uri() -> Func {
     const SCHEMES: [&str; 4] = ["javascript:", "vbscript:", "livescript:", "mocha:"];
     const DOCUMENT: &str = "data:text/html";
     let f = |v: &[u8]| {
-        (0..v.len()).any(|i| {
+        // A URI starts at the first letter of one of these, so nowhere else is
+        // worth reading from.
+        let starts_one = |c: u8| matches!(c | 0x20, b'd' | b'j' | b'v' | b'l' | b'm');
+        positions(v, starts_one).any(|i| {
             let here = v.get(i..).unwrap_or_default();
-            // A URI starts at a character that counts.
-            if here.first().is_some_and(|&c| is_ignored(c)) {
-                return false;
-            }
             strip_ignoring(here, DOCUMENT).is_some()
                 || SCHEMES
                     .iter()

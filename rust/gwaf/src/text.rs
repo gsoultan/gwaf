@@ -2,16 +2,41 @@
 
 //! Byte helpers used across the crate.
 
-/// Whether any byte satisfies `f`. Looking at a block at a time without leaving
-/// early inside it is what lets the compiler use vector instructions, and the
-/// usual answer is no, which means reading everything anyway.
+/// Which bytes of a block satisfy `f`, as the lowest bit of each byte of the
+/// result. Every byte is tested, with no early exit, and that is what lets the
+/// compiler test them all with one vector instruction.
+#[inline(always)]
+fn matches(block: &[u8; 16], f: impl Fn(u8) -> bool) -> u128 {
+    u128::from_le_bytes(block.map(|b| u8::from(f(b))))
+}
+
+/// Whether any byte satisfies `f`. The usual answer is no, which means reading
+/// everything.
 #[inline(always)]
 pub(crate) fn any(src: &[u8], f: impl Fn(u8) -> bool) -> bool {
     let (blocks, rest) = src.as_chunks::<16>();
-    blocks
-        .iter()
-        .any(|block| block.iter().fold(false, |hit, &b| hit | f(b)))
-        || rest.iter().any(|&b| f(b))
+    blocks.iter().any(|block| matches(block, &f) != 0) || rest.iter().any(|&b| f(b))
+}
+
+/// Where the bytes that satisfy `f` are. Most blocks of most values have none,
+/// and those are passed over whole.
+#[inline(always)]
+pub(crate) fn positions(src: &[u8], f: impl Fn(u8) -> bool + Copy) -> impl Iterator<Item = usize> {
+    let (blocks, rest) = src.as_chunks::<16>();
+    let tail = (blocks.len() * 16..).zip(rest);
+    (0..)
+        .step_by(16)
+        .zip(blocks)
+        .map(move |(start, block)| (start, matches(block, f)))
+        .filter(|&(_, found)| found != 0)
+        .flat_map(|(start, mut found)| {
+            std::iter::from_fn(move || {
+                let at = found.trailing_zeros() as usize / 8;
+                found &= found.checked_sub(1)?;
+                Some(start + at)
+            })
+        })
+        .chain(tail.filter(move |&(_, &c)| f(c)).map(|(i, _)| i))
 }
 
 /// Whether two neighbouring bytes satisfy `f`.
@@ -56,16 +81,11 @@ pub(crate) fn find_fold(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     let last = haystack.len().checked_sub(needle.len())?;
     let starts = haystack.get(..=last)?;
     let upper = first.to_ascii_uppercase();
-    starts
-        .iter()
-        .enumerate()
-        .filter(|&(_, &c)| c == first || c == upper)
-        .map(|(i, _)| i)
-        .find(|&i| {
-            haystack
-                .get(i + 1..i + needle.len())
-                .is_some_and(|tail| tail.eq_ignore_ascii_case(rest))
-        })
+    positions(starts, |c| (c == first) | (c == upper)).find(|&i| {
+        haystack
+            .get(i + 1..i + needle.len())
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(rest))
+    })
 }
 
 /// Every place `needle`, already lower case, occurs in `v`, folding ASCII case,
@@ -95,4 +115,30 @@ pub(crate) fn strip_prefix_fold<'a>(v: &'a [u8], prefix: &[u8]) -> Option<&'a [u
 
 pub(crate) fn ends_with_any(v: &[u8], suffixes: &[&str]) -> bool {
     suffixes.iter().any(|s| v.ends_with(s.as_bytes()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whole blocks are passed over, so a byte has to be found wherever in a
+    /// block it is, and in what is left after the last one.
+    #[test]
+    fn blocks_hide_no_byte() {
+        for len in 0..50 {
+            for i in 0..len {
+                let mut v = vec![b'.'; len];
+                for at in [i, (i * 7) % len] {
+                    if let Some(c) = v.get_mut(at) {
+                        *c = b'X';
+                    }
+                }
+                let want: Vec<usize> = (0..len).filter(|&i| v.get(i) == Some(&b'X')).collect();
+                assert_eq!(positions(&v, |c| c == b'X').collect::<Vec<_>>(), want);
+                assert!(any(&v, |c| c == b'X'));
+                assert!(!any(&v, |c| c == b'Y'));
+                assert_eq!(find_fold(&v, b"x"), want.first().copied());
+            }
+        }
+    }
 }
