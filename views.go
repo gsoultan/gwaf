@@ -112,11 +112,12 @@ func (tx *Transaction) joinArgs(end int) {
 		return
 	}
 	if total > tx.waf.cfg.limits.MaxValueLen {
-		tx.noteOversize(types.TargetArgsJoined.String(), total)
+		tx.noteOversize(types.TargetArgsJoined, "", total)
 		return
 	}
 	span, dst, ok := tx.arena.Alloc(total)
 	if !ok {
+		tx.arenaFull = true
 		return
 	}
 	// Sources are re-resolved after the allocation, because Alloc may have

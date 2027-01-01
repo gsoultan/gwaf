@@ -6,6 +6,18 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **What was not read is never reported as clean.** A request target, a plain
+  body or a response body longer than `MaxValueLen`, and any value that arrived
+  after `MaxArenaSize` was used up, were left out without a word, and the
+  decision said `no_match`. Nested gRPC text could use the memory up on purpose
+  and hide an attack in the next frame. All of them now report
+  `limit_exceeded`, so the fail mode decides.
+- **Padding no longer buys a pass from a deployment that fails open.** An
+  oversized or undecodable part ended the phase before any rule ran on the
+  rest. The rest is now evaluated first.
+- **Compressed gRPC frames share the body limit.** Each of up to 256 had the
+  whole of it, so a 264 KiB body was unpacked into 256 MiB.
+
 - **Eight operators no longer take time in the square of a value's length.**
   Tags, brackets, substitutions and interpolations that open and never close, and
   long runs of blanks or NULs, were read again from every byte that could start
