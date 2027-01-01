@@ -133,11 +133,14 @@ semver, and the four extension interfaces are frozen hard.
 - **Closing a transaction twice no longer pools it twice.** `Close` is documented
   as safe to repeat, and a second call let two requests share one transaction.
 
-- **The Rust port in `rust/` decides whole requests with the core ruleset.** It
-  matches, scores and decides as this library does on the recorded requests, and
-  allocates nothing once warm. The schemas, SecLang and the integrations are
-  still to come, so the Go library remains the one to use. `gwaf golden` records
-  what the Go engine computes and `make rust` fails if the port differs.
+- **All of gwaf now exists in Rust, in `rust/`.** The engine and every ruleset,
+  the OpenAPI, gRPC, GraphQL and learned schemas, the SecLang importer, the audit
+  log and metrics, `gwaf` itself, an HTTP layer for kinetio-http and the reference
+  proxy. It decides as this library does on the recorded requests and allocates
+  nothing once warm; `make rust` fails if the two differ. On two cores the HTTP
+  layer answers 2.2 to 2.6 times as many requests as the `net/http` middleware.
+  The proxy does not forward WebSocket upgrades and speaks HTTP/1.1 to the
+  upstream. Nothing is released yet and the Go library is still the one in use.
 
 - **A plain SVG no longer convicts as cross-site scripting.** The XSS detector
   priced an `<svg>` element as executing on its own, so a logo or icon made of

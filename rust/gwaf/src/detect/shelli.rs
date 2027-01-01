@@ -14,7 +14,7 @@ use super::{
 use crate::cost;
 use crate::readings::fold_best_fit_if_present;
 use crate::rule::{EvalContext, Operator};
-use crate::text::{find_fold, is_alpha, is_space};
+use crate::text::{is_alpha, is_space, positions};
 use crate::transform::Transform;
 use crate::types::{Span, TargetKind};
 
@@ -288,7 +288,7 @@ fn analyze(value: &[u8], command_sink: bool) -> Verdict<Signal> {
 /// Looks for the expansions that have no ordinary reading.
 fn scan_expansions(src: &[u8], marks: &mut Marks<Signal>) {
     let mut last_escape = None;
-    for (i, _) in src.iter().enumerate().filter(|&(_, &c)| c == b'$') {
+    for i in positions(src, |c| c == b'$') {
         match from(src, i + 1) {
             [b'I', b'F', b'S', ..] | [b'{', b'I', b'F', b'S', b'}', ..] => {
                 marks.mark(Signal::IFS_SEPARATOR, i, 4);
@@ -637,7 +637,7 @@ fn is_stored_command_line(src: &[u8]) -> bool {
 }
 
 fn scan_paths(src: &[u8], marks: &mut Marks<Signal>) {
-    for (i, _) in src.iter().enumerate().filter(|&(_, &c)| c == b'/') {
+    for i in positions(src, |c| c == b'/') {
         let end = skip(src, i + 1, is_word);
         // "/php/..." is a directory and "/sh.html" is a file.
         if matches!(src.get(end), Some(b'.' | b'/')) {
@@ -648,10 +648,18 @@ fn scan_paths(src: &[u8], marks: &mut Marks<Signal>) {
             marks.mark(Signal::INTERPRETER_PATH, i, end - i);
         }
     }
-    for path in SENSITIVE_PATHS {
-        if let Some(at) = find_fold(src, path.as_bytes()) {
-            marks.mark(Signal::SENSITIVE_PATH, at, path.len());
-        }
+    // All of them start with a slash, so one pass looks for all. The one shown is
+    // the first in the list, wherever in the value it is.
+    let sensitive = positions(src, |c| c == b'/')
+        .filter_map(|at| {
+            let here = from(src, at);
+            let known = |path: &&str| starts_with(here, path.as_bytes());
+            Some((SENSITIVE_PATHS.iter().position(known)?, at))
+        })
+        .min();
+    if let Some((which, at)) = sensitive {
+        let len = SENSITIVE_PATHS.get(which).map_or(0, |path| path.len());
+        marks.mark(Signal::SENSITIVE_PATH, at, len);
     }
 }
 
@@ -664,7 +672,7 @@ fn is_binary_dir(path: &[u8]) -> bool {
 }
 
 fn scan_options(src: &[u8], marks: &mut Marks<Signal>) {
-    for (eq, _) in src.iter().enumerate().filter(|&(_, &c)| c == b'=') {
+    for eq in positions(src, |c| c == b'=') {
         let found = DANGEROUS_OPTIONS.iter().find_map(|o| {
             let start = (eq + 1).checked_sub(o.len())?;
             starts_with(from(src, start), o.as_bytes()).then_some((start, o.len()))
