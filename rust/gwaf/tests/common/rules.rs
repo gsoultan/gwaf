@@ -2,6 +2,8 @@
 
 //! Compares rules with the description of them in `rulesets.txt`.
 
+use std::collections::BTreeSet;
+
 use gwaf::{Action, Builder, Confidence, Rule, Waf};
 
 use crate::common::requests::hex;
@@ -24,17 +26,16 @@ pub fn assert_same_rules(text: &str, set: &str, rules: &[Rule]) {
     let prefix = format!("R {set} ");
     let want: Vec<&str> = text.lines().filter(|l| l.starts_with(&prefix)).collect();
     for (want, rule) in want.iter().zip(rules) {
-        assert_eq!(*want, prefix.clone() + &describe(rule));
+        // A literal that contains another one adds nothing, and is left out here.
+        let (want, literals) = want.rsplit_once(' ').unwrap();
+        let want = format!("{want} {}", needed(literals.split(',')));
+        assert_eq!(want, prefix.clone() + &describe(rule));
     }
     assert_eq!(want.len(), rules.len());
 }
 
 fn describe(r: &Rule) -> String {
-    let list = |mut items: Vec<String>, sorted: bool| {
-        if sorted {
-            items.sort();
-            items.dedup();
-        }
+    let list = |items: Vec<String>| {
         if items.is_empty() {
             return "-".to_owned();
         }
@@ -48,11 +49,8 @@ fn describe(r: &Rule) -> String {
         r.id,
         r.derived_from.map_or(0, |id| id.0),
         r.phase as u8,
-        list(targets.collect(), false),
-        list(
-            r.transforms.iter().map(|t| t.name().to_owned()).collect(),
-            false
-        ),
+        list(targets.collect()),
+        list(r.transforms.iter().map(|t| t.name().to_owned()).collect()),
         r.severity as u8,
         r.confidence as u8,
         match *r.actions {
@@ -63,10 +61,25 @@ fn describe(r: &Rule) -> String {
         r.op.cost(),
         r.op.name().replace(' ', "_"),
         hex(r.msg.as_bytes()),
-        list(r.tags.iter().map(ToString::to_string).collect(), false),
-        list(
-            literals.map(|l| hex(&l.to_ascii_lowercase())).collect(),
-            true
+        list(r.tags.iter().map(ToString::to_string).collect()),
+        needed(
+            literals
+                .map(|l| hex(&l.to_ascii_lowercase()))
+                .collect::<Vec<_>>()
+                .iter()
+                .map(String::as_str)
         ),
     )
+}
+
+/// The literals, in hexadecimal, without those that contain another.
+fn needed<'a>(literals: impl Iterator<Item = &'a str>) -> String {
+    let all: BTreeSet<&str> = literals.collect();
+    let contains = |a: &str, b: &str| a.match_indices(b).any(|(i, _)| i % 2 == 0);
+    let is_needed = |l: &&&str| !all.iter().any(|o| o != *l && contains(l, o));
+    let needed: Vec<&str> = all.iter().filter(is_needed).copied().collect();
+    if needed.is_empty() {
+        return "-".to_owned();
+    }
+    needed.join(",")
 }

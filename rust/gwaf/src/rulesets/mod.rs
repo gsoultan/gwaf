@@ -6,6 +6,7 @@
 //! others are added with [`Builder::rules`](crate::Builder::rules).
 
 pub mod core;
+pub mod profiles;
 
 use std::borrow::Cow;
 

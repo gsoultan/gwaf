@@ -20,6 +20,7 @@ import (
 	"github.com/gsoultan/gwaf/rules/op/rx"
 	"github.com/gsoultan/gwaf/ruleset/core"
 	"github.com/gsoultan/gwaf/ruleset/leaks"
+	"github.com/gsoultan/gwaf/ruleset/profiles"
 	"github.com/gsoultan/gwaf/ruleset/signatures"
 	"github.com/gsoultan/gwaf/types"
 )
@@ -61,6 +62,18 @@ func WriteRulesets(w io.Writer, sets []Set, opts Options) error {
 	for _, s := range shipped {
 		for _, r := range s.set {
 			describeRule(bw, s.name, r)
+		}
+	}
+
+	for _, p := range []struct {
+		name string
+		set  []rules.Exception
+	}{
+		{"wordpress", profiles.WordPress()}, {"drupal", profiles.Drupal()},
+		{"laravel", profiles.Laravel()}, {"issue_tracker", profiles.IssueTracker()},
+	} {
+		for _, x := range p.set {
+			fmt.Fprintf(bw, "X %s %d %s %d %s %x\n", p.name, x.RuleID, x.Path, x.Target, x.Key, x.Note)
 		}
 	}
 

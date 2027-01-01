@@ -1,0 +1,20 @@
+# Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
+
+[package]
+name = "gwaf-patterns"
+description = "Regular expressions for gwaf, and the rulesets that need them."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# A crate of its own so that a firewall without regular expressions does not
+# carry an engine for them.
+[dependencies]
+gwaf = { path = "../gwaf" }
+kinex = "0.2"
+
+[lints]
+workspace = true
