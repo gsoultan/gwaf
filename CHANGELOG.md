@@ -6,6 +6,12 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **A field of a base64 body is recorded as it was sent.** The attempt to decode
+  it wrote over it first, so a rule about its text could not match.
+- **Base64 in a protobuf field is decoded, as it is in JSON.** It hid an attack
+  sent over gRPC.
+- **Text inside base64 images no longer counts as fields of the document.** A few
+  of them made valid JSON unreadable, and its fields were then not told apart.
 - **A decision is final.** A limit met in a later phase replaced it, so with
   `FailOpen` a request already blocked became an allowed one, and `OnDecision`
   was told twice. A request that exceeds a limit now says which one.
