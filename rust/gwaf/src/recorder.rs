@@ -3,7 +3,8 @@
 //! Keeps the values of a request where rules can read them.
 
 use crate::body::{self, Parser};
-use crate::schema::{Field, Schema, Violation, find};
+use crate::schema::{Field, Schema, Violation, find, is_within};
+use crate::transform::Transform;
 use crate::types::{Span, TargetKind};
 use crate::values::{Value, Values};
 use crate::waf::Limits;
@@ -356,8 +357,32 @@ impl Recorder {
             Part::Body if op.body.is_empty() => return false,
             Part::Body => &op.body,
         };
+        if part == Part::Body {
+            return self.check_field(op.strict, part, fields, name, [value, value]);
+        }
+        // A query is recorded as it was sent, and the schema describes what the
+        // application reads. Otherwise every date a browser encodes would be
+        // refused, and `user%5Fid` would not be checked as `user_id` is.
+        let mut names = std::mem::take(&mut self.nested);
+        let mut values = std::mem::take(&mut self.decoded);
+        let name = decoded(name, &mut names);
+        let value = [value, decoded(value, &mut values)];
+        let inert = self.check_field(op.strict, part, fields, name, value);
+        (self.nested, self.decoded) = (names, values);
+        inert
+    }
+
+    /// Checks a field of which either form of the value may be valid.
+    fn check_field(
+        &mut self,
+        is_strict: bool,
+        part: Part,
+        fields: &[Field],
+        name: &[u8],
+        [raw, decoded]: [&[u8]; 2],
+    ) -> bool {
         let Some((i, field)) = find(fields, name).and_then(|i| Some((i, fields.get(i)?))) else {
-            if op.strict {
+            if is_strict && !is_within(fields, name) {
                 self.violate(Violation::Undeclared, name);
             }
             return false;
@@ -368,7 +393,7 @@ impl Recorder {
                 *seen = true;
             }
         }
-        if let Some(violation) = field.check(value) {
+        if let Some(violation) = field.check(raw).and_then(|_| field.check(decoded)) {
             self.violate(violation, name);
             return false;
         }
@@ -382,7 +407,7 @@ impl Recorder {
         op.body
             .iter()
             .zip(seen)
-            .find(|(f, seen)| f.required && !seen)
+            .find(|(f, seen)| f.is_due() && !seen)
             .map(|(f, _)| f.name.as_str())
     }
 
@@ -391,6 +416,16 @@ impl Recorder {
         if self.violation.is_none() {
             self.violation = Some((violation, shown(at)));
         }
+    }
+}
+
+/// Undoes the percent encoding of part of a query.
+fn decoded<'a>(src: &'a [u8], buf: &'a mut Vec<u8>) -> &'a [u8] {
+    let is_encoded = src.iter().any(|c| matches!(c, b'%' | b'+'));
+    if is_encoded && Transform::UrlDecode.apply(src, buf) {
+        buf
+    } else {
+        src
     }
 }
 

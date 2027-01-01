@@ -227,6 +227,10 @@ fn everything(out: &Out) -> Vec<Rule> {
 
 fn schema() -> Schema {
     let text = |name: &str, format| Field::new(name, Kind::String(format));
+    let required = |field| Field {
+        required: true,
+        ..field
+    };
     let operations = vec![
         Operation {
             method: "GET".into(),
@@ -260,6 +264,36 @@ fn schema() -> Schema {
                 },
                 text("name", Format::Email),
                 Field::new("", Kind::Unknown),
+            ],
+            ..Operation::default()
+        },
+        Operation {
+            method: "POST".into(),
+            path: "/".into(),
+            strict: true,
+            optional_body: true,
+            query: vec![
+                Field::new("a", Kind::Object),
+                Field {
+                    nullable: true,
+                    ..Field::new("b", Kind::Integer)
+                },
+                Field::new("a.b.c", Kind::Integer),
+            ],
+            body: vec![
+                required(Field::new("a", Kind::Object)),
+                required(Field::new("b", Kind::Array)),
+                required(Field::new("c", Kind::Unknown)),
+                required(Field {
+                    nullable: true,
+                    ..Field::new("id", Kind::Integer)
+                }),
+                Field {
+                    max_length: 5,
+                    ..text("name", Format::Any)
+                },
+                Field::new("a.b", Kind::Object),
+                text("a.b.c", Format::Any),
             ],
             ..Operation::default()
         },

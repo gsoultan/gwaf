@@ -185,10 +185,16 @@ type Field struct {
 	// Enum lists the permitted values for KindEnum.
 	Enum []string
 
-	// Required rejects the request when the field is absent.
+	// Required rejects the request when the field is absent. It says nothing for
+	// an array, an object or a field of unknown kind: those arrive as the values
+	// inside them, and one that is empty cannot be told from one that is missing.
 	Required bool
 
-	// MaxLength bounds the value, in bytes. Zero means unbounded.
+	// Nullable accepts null, whatever else the field holds.
+	Nullable bool
+
+	// MaxLength bounds the value, in characters, as OpenAPI counts it. Zero
+	// means unbounded.
 	MaxLength int
 
 	// Min and Max bound a numeric field's value. They apply to KindInteger and
@@ -277,6 +283,10 @@ type Operation struct {
 	// NoBody rejects any request body, which lets the engine compile out body
 	// handling for this route entirely.
 	NoBody bool
+
+	// OptionalBody lets a request without a body pass even if Body has required
+	// fields, which then apply only to a body that is there.
+	OptionalBody bool
 }
 
 // Schema is a set of operations.
@@ -449,6 +459,37 @@ func FieldFor(fields []Field, name string) (Field, bool) {
 	return fallback, haveFallback
 }
 
+// Within reports whether name is a value inside a declared field whose contents
+// the schema does not describe: "address.city" where "address" is an object and
+// nothing is declared under it. Such a value is not an undeclared parameter.
+func Within(fields []Field, name string) bool {
+	holder := -1
+	for i := range fields {
+		if contains(fields[i].Name, name) &&
+			(holder < 0 || len(fields[i].Name) > len(fields[holder].Name)) {
+			holder = i
+		}
+	}
+	if holder < 0 {
+		return false
+	}
+	if k := fields[holder].Kind; k != KindArray && k != KindObject && k != KindUnknown {
+		return false
+	}
+	for i := range fields {
+		if contains(fields[holder].Name, fields[i].Name) {
+			return false
+		}
+	}
+	return true
+}
+
+// contains reports whether inner is the path of a value inside outer.
+func contains(outer, inner string) bool {
+	return outer != "" && len(inner) > len(outer) && inner[:len(outer)] == outer &&
+		(inner[len(outer)] == '.' || inner[len(outer)] == '[')
+}
+
 // IndexFor returns the position of a named parameter within a group, or -1.
 //
 // It exists so a caller can record *which* declared fields a request supplied
@@ -472,13 +513,16 @@ func IndexFor(fields []Field, name string) int {
 // than 64 parameters are not checked past that point, which is stated rather
 // than silently true: the alternative is a per-request allocation on the hot
 // path, and no route in the corpus comes close to the limit.
+//
+// Fields that may hold other fields are left out; see [Field.Required].
 func MissingRequired(fields []Field, seen uint64) string {
 	n := len(fields)
 	if n > 64 {
 		n = 64
 	}
 	for i := 0; i < n; i++ {
-		if fields[i].Required && seen&(1<<uint(i)) == 0 {
+		if f := &fields[i]; f.Required && seen&(1<<uint(i)) == 0 &&
+			f.Kind != KindArray && f.Kind != KindObject && f.Kind != KindUnknown {
 			return fields[i].Name
 		}
 	}
