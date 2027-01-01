@@ -1,0 +1,25 @@
+# Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
+
+[package]
+name = "gwaf-http"
+description = "Puts gwaf in front of a kinetio-http service."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+gwaf = { path = "../gwaf" }
+kinetio-http = "0.2.6"
+# For the buffers it reuses and for both ends of a streamed exchange, which
+# kinetio-http does not export.
+kinetio-http-core = "0.2.6"
+kinetio-http-service = "0.2.6"
+
+[dev-dependencies]
+kinetio = "0.3.6"
+
+[lints]
+workspace = true
