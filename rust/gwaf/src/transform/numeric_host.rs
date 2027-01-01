@@ -4,7 +4,7 @@
 //! Listing the spellings in a rule is listing an infinite set, so the address is
 //! decoded and the rule keeps one literal.
 
-use super::any;
+use crate::text::any;
 
 /// The longest legal spelling fits; anything longer is not an address.
 const MAX_TOKEN: usize = 24;

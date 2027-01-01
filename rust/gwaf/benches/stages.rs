@@ -19,7 +19,8 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use common::{golden_lines, parse_phases, values};
-use gwaf::{FuelMeter, Scratch, cost};
+use gwaf::testing::Scratch;
+use gwaf::{Exhausted, FuelMeter, cost};
 
 fn main() {
     let text = golden_lines();
@@ -33,11 +34,17 @@ fn main() {
     let mut round = || {
         for v in &values {
             let mut meter = FuelMeter::new(cost::DEFAULT_LIMIT);
-            prefilter
-                .run(v, &mut meter, &mut scratch, |_, out, candidates, _| {
+            let done: Result<(), Exhausted> = prefilter.run(
+                v,
+                &mut meter,
+                &mut scratch,
+                |_| true,
+                |_, out, candidates, _| {
                     black_box((out, candidates));
-                })
-                .unwrap();
+                    Ok(())
+                },
+            );
+            done.unwrap();
         }
     };
     round();

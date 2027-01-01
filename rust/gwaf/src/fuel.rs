@@ -13,6 +13,14 @@ pub mod cost {
     pub const PER_BYTE_SCANNED: u64 = 1;
     /// Writing one byte of transformed output.
     pub const PER_BYTE_TRANSFORMED: u64 = 2;
+    /// Starting one rule.
+    pub const RULE_DISPATCH: u64 = 8;
+    /// An operator that looks for literals.
+    pub const LITERAL_MATCH: u64 = 4;
+    /// Running a regular expression, for each byte.
+    pub const REGEX_PER_BYTE: u64 = 10;
+    /// An operator whose cost is not known.
+    pub const CUSTOM_OPERATOR: u64 = 64;
     /// The ceiling used when an embedder does not choose one.
     pub const DEFAULT_LIMIT: u64 = 32_000_000;
 }

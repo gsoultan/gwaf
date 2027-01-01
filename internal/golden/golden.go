@@ -18,6 +18,7 @@
 //	set <name>
 //	value <fuel limit> <bytes>
 //	t <transform> <length> <fnv1a-64 of output>      only when it changed the value
+//	r <kind> <length> <fnv1a-64>                     each reading after the value itself
 //	g <group> <changed 0|1> <length> <fnv1a-64> <fuel spent so far> <candidate,...>
 //	x <group>                                        fuel ran out in this group
 package golden
@@ -36,6 +37,7 @@ import (
 	"github.com/gsoultan/gwaf/internal/bitset"
 	"github.com/gsoultan/gwaf/internal/budget"
 	"github.com/gsoultan/gwaf/internal/engine"
+	"github.com/gsoultan/gwaf/internal/interpret"
 	"github.com/gsoultan/gwaf/rules"
 	"github.com/gsoultan/gwaf/rules/transform"
 	"github.com/gsoultan/gwaf/types"
@@ -173,10 +175,11 @@ func writeGroups(w io.Writer, rs *rules.Ruleset) ([][]*rules.ChainGroup, [][]byt
 }
 
 type recorder struct {
-	w       io.Writer
-	groups  [][]*rules.ChainGroup
-	tracer  engine.Tracer
-	scratch []byte
+	w        io.Writer
+	groups   [][]*rules.ChainGroup
+	tracer   engine.Tracer
+	scratch  []byte
+	readings interpret.Set
 }
 
 func (r *recorder) value(v []byte, limit budget.Fuel) {
@@ -186,6 +189,10 @@ func (r *recorder) value(v []byte, limit budget.Fuel) {
 		if out, changed := t.Apply(r.scratch[:0], v); changed {
 			fmt.Fprintf(r.w, "t %d %d %x\n", i, len(out), sum(out))
 		}
+	}
+	r.readings.Build(v, interpret.Detect(v))
+	for _, x := range r.readings.All()[1:] {
+		fmt.Fprintf(r.w, "r %d %d %x\n", x.Class, len(x.Bytes), sum(x.Bytes))
 	}
 	base := 0
 	for _, groups := range r.groups {
@@ -213,6 +220,10 @@ var fragments = []string{
 	"/*", "*/", "--", "#", "^", "\"", "'", ",", ";", "(", " /", " (", "  ", "\t", "\r\n", "\v", "\f", "\x00", "\xff", "\xc3\xa9",
 	"0x7f.1", "127.1", "0177.0.0.1", "169.16689662", "0xa9fea9fe", "http://127.1/", "@0x7f000001", "1.1.1.1", "08.1", "1.2.3.4.5",
 	"=000000000000000177.0.0.1 ", "=0000000000000000177.0.0.1 ", "=", "QUJD", "==",
+	"%25", "%2525", "%252f", "%%32%66", "%2\x15", "%u002f", "%uFF0F", "%u0141", "%EF%BC%8F", "\uff0f", "\u2215", "%CA%BC", "%E2%80%B2",
+	"+ADw-", "%2BADw-", "+-", "+AGEAYg-", "&lt;", "&#60;", "&#x3c", "&#xFFFFFFFF;", "&#x1F600;", "&Tab;", "%26lt;", "%26%2360;", "<a", "%3C/b",
+	"' + '", "\" . \"", "'.'", "`+`", "\\x41", "\\101", "\\400", "\xff\xfe", "\xfe\xff", "a\x00b\x00", "\x00", "%00", "\xc0\xaf", "%c0%af", "%c1%9c",
+	"\xe0\x80\xaf", "%e0%81%81", "%5c", "\\..\\",
 }
 
 func mutate(sets []Set, literals [][]byte, opts Options) [][]byte {

@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
 
-use super::any_pair;
+use crate::text::any_pair;
 
 pub(super) fn replace_comments(src: &[u8], dst: &mut Vec<u8>) -> bool {
     if !any_pair(src, |a, b| a == b'/' && b == b'*') {

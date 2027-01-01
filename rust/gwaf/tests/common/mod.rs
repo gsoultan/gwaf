@@ -10,7 +10,8 @@
     clippy::indexing_slicing
 )]
 
-use gwaf::{Prefilter, PrefilterBuilder, Transform};
+use gwaf::Transform;
+use gwaf::testing::{Prefilter, PrefilterBuilder};
 
 /// The groups of one phase.
 pub struct Phase {

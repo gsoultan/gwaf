@@ -16,7 +16,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::{golden_lines, parse_phases, values};
-use gwaf::{FuelMeter, Scratch, cost};
+use gwaf::testing::Scratch;
+use gwaf::{Exhausted, FuelMeter, cost};
 
 struct Counting;
 
@@ -63,11 +64,17 @@ fn the_warm_path_does_not_allocate() {
         for v in &values {
             for p in &phases {
                 let mut meter = FuelMeter::new(cost::DEFAULT_LIMIT);
-                p.prefilter
-                    .run(v, &mut meter, &mut scratch, |_, _, c, _| {
-                        candidates += c.iter().count()
-                    })
-                    .unwrap();
+                let done: Result<(), Exhausted> = p.prefilter.run(
+                    v,
+                    &mut meter,
+                    &mut scratch,
+                    |_| true,
+                    |_, _, c, _| {
+                        candidates += c.iter().count();
+                        Ok(())
+                    },
+                );
+                done.unwrap();
             }
         }
         ALLOCATIONS.load(Ordering::Relaxed) - before
