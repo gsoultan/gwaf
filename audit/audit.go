@@ -224,10 +224,13 @@ func NewRecord(d gwaf.Decision, ctx Context, now time.Time) Record {
 		Score:          d.Score(),
 		Message:        d.Message(),
 		Interpretation: d.Interpretation(),
-		Method:         ctx.Method,
+		Method:         bound(ctx.Method, MaxKeyBytes),
 		Path:           bound(ctx.Path, MaxPathBytes),
-		ClientIP:       ctx.ClientIP,
-		Route:          ctx.Route,
+		ClientIP:       bound(ctx.ClientIP, MaxKeyBytes),
+		Route:          bound(ctx.Route, MaxPathBytes),
+	}
+	if rec.Interpretation == "none" {
+		rec.Interpretation = ""
 	}
 	if d.RuleID() == 0 {
 		return rec
@@ -236,7 +239,8 @@ func NewRecord(d gwaf.Decision, ctx Context, now time.Time) Record {
 	rec.RuleID = uint32(d.RuleID())
 	rec.Severity = d.Severity().String()
 	rec.Confidence = d.Confidence().String()
-	rec.Target = bound(d.Target().String(), MaxKeyBytes)
+	// Some decisions name the key in the target as well. It has its own field.
+	rec.Target = d.Target().Kind.String()
 	rec.Key = bound(d.Key(), MaxKeyBytes)
 
 	e := d.Explain()

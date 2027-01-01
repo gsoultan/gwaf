@@ -15,8 +15,10 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"strings"
+	"time"
 
 	"github.com/gsoultan/gwaf"
+	"github.com/gsoultan/gwaf/audit"
 	"github.com/gsoultan/gwaf/detect/sqli"
 	"github.com/gsoultan/gwaf/detect/xss"
 	"github.com/gsoultan/gwaf/rules"
@@ -36,6 +38,7 @@ import (
 //	v <target> <key> <bytes> <inert>            each value a rule could read
 //	m <rule> <target> <key> <off> <len> <reading> <score>   each match of a phase
 //	d <phase> ...                               the decision of a phase
+//	j <nanoseconds> <line>                      its record in an audit log
 //
 // The configurations are written out in configs here and in
 // rust/gwaf/tests/decisions.rs, and must say the same.
@@ -285,11 +288,11 @@ func (c *configured) describe(w io.Writer, config string, r request) {
 	for _, h := range r.headers {
 		tx.AddRequestHeader(h.name, h.value)
 	}
-	c.decision(w, tx, 1, tx.ProcessRequestHeaders())
+	c.decision(w, tx, r, 1, tx.ProcessRequestHeaders())
 	if r.sendsBody {
 		tx.SetRequestBody(r.body)
 	}
-	c.decision(w, tx, 2, tx.ProcessRequestBody())
+	c.decision(w, tx, r, 2, tx.ProcessRequestBody())
 	if r.status == 0 {
 		return
 	}
@@ -297,14 +300,14 @@ func (c *configured) describe(w io.Writer, config string, r request) {
 	for _, h := range r.response {
 		tx.AddResponseHeader(h.name, h.value)
 	}
-	c.decision(w, tx, 3, tx.ProcessResponseHeaders())
+	c.decision(w, tx, r, 3, tx.ProcessResponseHeaders())
 	for _, chunk := range r.chunks {
 		tx.WriteResponseBody(chunk)
 	}
-	c.decision(w, tx, 4, tx.ProcessResponseBody())
+	c.decision(w, tx, r, 4, tx.ProcessResponseBody())
 }
 
-func (c *configured) decision(w io.Writer, tx *gwaf.Transaction, phase int, d gwaf.Decision) {
+func (c *configured) decision(w io.Writer, tx *gwaf.Transaction, r request, phase int, d gwaf.Decision) {
 	for _, m := range tx.Matches() {
 		fmt.Fprintf(w, "m %d %d %s %d %d %s %d\n", m.RuleID, m.Target.Kind, hexOf([]byte(m.Key)),
 			m.Span.Off, m.Span.Len, strings.ReplaceAll(m.Interpretation, " ", "_"), m.Score)
@@ -318,6 +321,24 @@ func (c *configured) decision(w io.Writer, tx *gwaf.Transaction, phase int, d gw
 	fmt.Fprintf(w, "d %d %s %s %d %d %d %d %d %s %s %s %s %s %s\n", phase, d.Verdict(), d.Reason(), d.Status(),
 		d.Score(), d.RuleID(), d.RulesEvaluated(), tx.FuelSpent(), hexOf([]byte(d.Key())), hexOf([]byte(path)),
 		hexOf(e.MatchedBytes()), hexOf([]byte(d.Detail())), v, hexOf([]byte(at)))
+
+	// A request that a rule accepted is not said to have matched anything.
+	if d.RuleID() == 0 && !d.Blocked() || d.Reason() == gwaf.ReasonRule && d.Status() == 0 {
+		return
+	}
+	// Any time will do, and some with a round number of seconds.
+	when := time.Unix(0, int64(tx.FuelSpent()*97_777_777_771%4e18))
+	if phase%2 == 0 {
+		when = when.Truncate(time.Millisecond)
+	} else if phase == 3 {
+		when = when.Truncate(time.Second)
+	}
+	var line bytes.Buffer
+	ctx := audit.Context{Method: r.method, Path: r.target, ClientIP: "192.0.2.1", Route: "<&\u2028\x01\b\x7f>"}
+	if err := audit.NewJSON(&line).Write(audit.NewRecord(d, ctx, when)); err != nil {
+		panic(err)
+	}
+	fmt.Fprintf(w, "j %d %s\n", when.UnixNano(), hexOf(line.Bytes()))
 }
 
 type requestGen struct{ bodyGen }
