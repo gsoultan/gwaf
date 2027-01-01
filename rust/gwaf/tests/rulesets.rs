@@ -12,9 +12,9 @@
 mod common;
 
 use common::read;
-use common::requests::compare;
+use common::requests::{compare, hex};
 use common::rules::{assert_same_rules, scoring};
-use gwaf::rulesets::core;
+use gwaf::rulesets::{core, profiles};
 use gwaf::{Confidence, Rule, Waf};
 
 fn optional() -> Vec<Rule> {
@@ -53,4 +53,31 @@ fn the_rules_match_the_same() {
     for rule in core::rules().iter().chain(&optional()) {
         counts.more_than(10, &format!("match of {}", rule.id));
     }
+}
+
+#[test]
+fn the_profiles_are_the_same() {
+    let text = read("rulesets.txt", "gwaf-golden-rulesets 1\n");
+    let want: Vec<&str> = text.lines().filter(|l| l.starts_with("X ")).collect();
+    let got: Vec<String> = [
+        ("wordpress", profiles::wordpress()),
+        ("drupal", profiles::drupal()),
+        ("laravel", profiles::laravel()),
+        ("issue_tracker", profiles::issue_tracker()),
+    ]
+    .iter()
+    .flat_map(|(name, set)| {
+        set.iter().map(move |x| {
+            format!(
+                "X {name} {} {} {} {} {}",
+                x.rule.unwrap(),
+                String::from_utf8_lossy(x.path.as_deref().unwrap()),
+                x.target.unwrap() as u8,
+                String::from_utf8_lossy(x.key.as_deref().unwrap()),
+                hex(x.note.as_bytes())
+            )
+        })
+    })
+    .collect();
+    assert_eq!(got, want);
 }
