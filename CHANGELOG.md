@@ -142,7 +142,7 @@ semver, and the four extension interfaces are frozen hard.
   log and metrics, `gwaf` itself, an HTTP layer for kinetio-http and the reference
   proxy. It decides as this library does on the recorded requests and allocates
   nothing once warm; `make rust` fails if the two differ. On two cores the HTTP
-  layer answers 2.2 to 2.6 times as many requests as the `net/http` middleware.
+  layer answers 2.4 to 2.8 times as many requests as the `net/http` middleware.
   The proxy does not forward WebSocket upgrades and speaks HTTP/1.1 to the
   upstream. Nothing is released yet and the Go library is still the one in use.
 

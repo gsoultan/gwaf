@@ -86,14 +86,17 @@ pub struct Scratch {
     stages: Stages,
     /// One scan's result after another, each as wide as the whole phase.
     results: Vec<u64>,
-    /// Which form of the value each result is for.
-    forms: Vec<u32>,
+    /// Which form of the value each result is for, and whether it holds a rule.
+    /// Most hold none, and then a large ruleset's result is not read through.
+    forms: Vec<(u32, bool)>,
 }
 
 impl Scratch {
     /// The bytes held for reuse.
     pub(crate) fn retained(&self) -> usize {
-        self.stages.retained() + self.results.capacity() * 8 + self.forms.capacity() * 4
+        self.stages.retained()
+            + self.results.capacity() * 8
+            + self.forms.capacity() * size_of::<(u32, bool)>()
     }
 }
 
@@ -156,20 +159,24 @@ impl Prefilter {
         data: &[u8],
         form: u32,
         results: &'s mut Vec<u64>,
-        forms: &mut Vec<u32>,
+        forms: &mut Vec<(u32, bool)>,
     ) -> &'s [u64] {
-        let known = forms.iter().position(|&f| f == form);
+        let known = forms.iter().position(|&(f, _)| f == form);
         let n = known.unwrap_or(forms.len());
         let range = n * self.words..(n + 1) * self.words;
         if known.is_none() {
-            forms.push(form);
+            let mut any = false;
             if results.len() < range.end {
                 results.resize(range.end, 0);
             }
             if let Some(r) = results.get_mut(range.clone()) {
                 r.fill(0);
-                self.automaton.scan(data, r);
+                any = self.automaton.scan(data, r);
             }
+            forms.push((form, any));
+        }
+        if !forms.get(n).is_some_and(|&(_, any)| any) {
+            return &[];
         }
         results.get(range).unwrap_or_default()
     }

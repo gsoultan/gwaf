@@ -264,16 +264,20 @@ impl Automaton {
         )
     }
 
-    /// Adds every rule with a literal in `input` to `found`.
-    pub(crate) fn scan(&self, input: &[u8], found: &mut [u64]) {
+    /// Adds every rule with a literal in `input` to `found`, and returns whether
+    /// there was one.
+    pub(crate) fn scan(&self, input: &[u8], found: &mut [u64]) -> bool {
         let mut code = ROOT;
+        let mut any = false;
         for &b in input {
             let next = self.step(code, at(&self.classes, b as usize));
             code = next & !HIT;
             if next & HIT != 0 {
                 self.record(self.number(code), found);
+                any = true;
             }
         }
+        any
     }
 
     #[inline(never)]
