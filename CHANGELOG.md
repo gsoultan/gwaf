@@ -6,6 +6,11 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **Many URLs in one value no longer hold a core.** Rule 4014 looked for the end
+  of the path again from each of them, so a 1 MB form took 2 seconds. The opt-in
+  header injection rule did the same with runs of line breaks. Rule 1015 joined a
+  directory to every other argument and searched the result; it now compares the
+  start of each.
 - **A field of a base64 body is recorded as it was sent.** The attempt to decode
   it wrote over it first, so a rule about its text could not match.
 - **Base64 in a protobuf field is decoded, as it is in JSON.** It hid an attack

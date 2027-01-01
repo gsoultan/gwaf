@@ -56,39 +56,41 @@ func (splitPathOp) Eval(ctx *rules.EvalContext, value []byte) (rules.Match, bool
 		return rules.Match{}, false
 	}
 
-	// Join this prefix with each other argument and ask the rule that already
-	// decides what a sensitive file is. Bounded by the argument count, and only
-	// reached for a value that is already a sensitive directory.
-	//
-	// buf escapes -- it is handed to an interface method the compiler cannot
-	// prove does not retain it -- so this costs one allocation. It is declared
-	// after the guards above on purpose: ordinary traffic returns before
-	// reaching it and allocates nothing, which is where the SLO applies.
-	// Measured at 0 allocs benign, 1 alloc on a value already shaped like a
-	// sensitive directory, by BenchmarkSplitPathEval and its benign twin.
-	var buf [maxJoinLen]byte
-	for i, name := range ctx.Siblings.Names {
-		if i >= len(ctx.Siblings.Values) || string(name) == ctx.Key {
+	for _, c := range completions {
+		if !endsWithDir(value, c.dir) {
 			continue
 		}
-		other := ctx.Siblings.Values[i]
-		if len(other) == 0 || len(value)+len(other)+1 > maxJoinLen {
-			continue
-		}
-		n := copy(buf[:], value)
-		if buf[n-1] != '/' {
-			buf[n] = '/'
-			n++
-		}
-		n += copy(buf[n:], other)
-		// An empty context rather than nil: sensitiveFileOp ignores it today,
-		// and a nil here would turn any future key-aware implementation into a
-		// panic on the request path rather than a compile error.
-		if _, ok := sensitiveFileOp().Eval(&emptyCtx, buf[:n]); ok {
-			return rules.WholeValue(value), true
+		for i, name := range ctx.Siblings.Names {
+			if i < len(ctx.Siblings.Values) && string(name) != ctx.Key &&
+				hasPrefixFold(ctx.Siblings.Values[i], c.file) {
+				return rules.WholeValue(value), true
+			}
 		}
 	}
 	return rules.Match{}, false
+}
+
+// completions are the sensitive files cut in two at each of their slashes: the
+// directory with its slash, and what has to follow it.
+//
+// Joining the value to each argument and searching the result cost a pass over
+// both for every pair, which is the square of what a request carries.
+var completions = func() []completion {
+	var out []completion
+	for _, f := range sensitiveFiles {
+		for i := range len(f) {
+			if f[i] == '/' {
+				out = append(out, completion{dir: f[:i+1], file: f[i+1:]})
+			}
+		}
+	}
+	return out
+}()
+
+type completion struct{ dir, file string }
+
+func hasPrefixFold(v []byte, prefix string) bool {
+	return len(v) >= len(prefix) && equalFoldASCII(v[:len(prefix)], prefix)
 }
 
 // Literals is honest: every sensitive directory prefix contains a slash, and a
@@ -97,29 +99,18 @@ func (splitPathOp) Literals() ([]string, bool) { return []string{"/"}, true }
 
 func (splitPathOp) Cost() types.Fuel { return types.CostLiteralMatch * 4 }
 
-// emptyCtx is handed to the nested operator call above. It is a package-level
-// value rather than a literal so the call site allocates nothing.
-var emptyCtx rules.EvalContext
-
-// maxJoinLen bounds the join. Both halves are attacker-supplied.
-const maxJoinLen = 512
-
 // endsWithSensitiveDir reports whether v is a directory worth completing.
 func endsWithSensitiveDir(v []byte) bool {
-	if len(v) == 0 || len(v) > maxJoinLen {
-		return false
-	}
 	for _, d := range sensitiveDirs {
-		if len(v) < len(d) {
-			continue
-		}
-		if string(v[len(v)-len(d):]) == d {
-			return true
-		}
-		// "/etc" with no trailing slash is the same directory.
-		if d[len(d)-1] == '/' && string(v[len(v)-len(d)+1:]) == d[:len(d)-1] {
+		if endsWithDir(v, d) {
 			return true
 		}
 	}
 	return false
+}
+
+// endsWithDir reports whether v ends with dir, whose last byte is a slash.
+// "/etc" with no trailing slash is the same directory.
+func endsWithDir(v []byte, dir string) bool {
+	return hasSuffixBytes(v, dir) || hasSuffixBytes(v, dir[:len(dir)-1])
 }

@@ -383,33 +383,23 @@ var decodeChain = []rules.Transform{
 // widening it is false positives on prose, since these rules also see comment
 // bodies: "etc" is an English word, which is why every fragment below is one a
 // sentence does not produce ("etc/passwd" yes, "etc/issue" no).
-// sensitiveFileOperator is built once. rules.Operator is documented as safe for
-// concurrent use precisely so one instance can be shared by every transaction,
-// and SplitPathRule consults this one inside a loop over the request's
-// arguments -- rebuilding it there cost 88 allocations and 6.6 KB per
-// evaluation, on a path whose SLO is zero.
-var sensitiveFileOperator = buildSensitiveFileOp()
+func sensitiveFileOp() rules.Operator { return op.ContainsAny(sensitiveFiles...) }
 
-// sensitiveFileOp returns the shared operator.
-func sensitiveFileOp() rules.Operator { return sensitiveFileOperator }
-
-func buildSensitiveFileOp() rules.Operator {
-	return op.ContainsAny(
-		// Unix account and system state.
-		"etc/passwd", "etc/shadow", "etc/group", "etc/gshadow",
-		"etc/hosts", "etc/hostname", "etc/os-release", "etc/crontab",
-		// Process introspection: environ leaks secrets, cmdline leaks arguments.
-		"proc/self/environ", "proc/self/cmdline", "proc/self/cwd", "proc/version",
-		// Windows. win.ini is the canonical proof-of-read on that platform for
-		// the same reason /etc/passwd is on Unix: readable by everyone, present
-		// on every install.
-		"windows/win.ini", "winnt/win.ini", "windows/system.ini",
-		"windows/system32/config", "windows/system32/drivers/etc/hosts",
-		"boot.ini",
-		// Credentials at rest.
-		".ssh/id_rsa", ".ssh/id_dsa", ".ssh/id_ecdsa", ".ssh/id_ed25519",
-		".ssh/authorized_keys", ".aws/credentials", ".docker/config.json",
-	)
+var sensitiveFiles = []string{
+	// Unix account and system state.
+	"etc/passwd", "etc/shadow", "etc/group", "etc/gshadow",
+	"etc/hosts", "etc/hostname", "etc/os-release", "etc/crontab",
+	// Process introspection: environ leaks secrets, cmdline leaks arguments.
+	"proc/self/environ", "proc/self/cmdline", "proc/self/cwd", "proc/version",
+	// Windows. win.ini is the canonical proof-of-read on that platform for
+	// the same reason /etc/passwd is on Unix: readable by everyone, present
+	// on every install.
+	"windows/win.ini", "winnt/win.ini", "windows/system.ini",
+	"windows/system32/config", "windows/system32/drivers/etc/hosts",
+	"boot.ini",
+	// Credentials at rest.
+	".ssh/id_rsa", ".ssh/id_dsa", ".ssh/id_ecdsa", ".ssh/id_ed25519",
+	".ssh/authorized_keys", ".aws/credentials", ".docker/config.json",
 }
 
 // textChain is the chain the semantic detectors share.
@@ -2372,6 +2362,8 @@ func crlfHeaderInjection() rules.Operator {
 			if k > j && k < len(v) && v[k] == ':' {
 				return true
 			}
+			// The rest of this run of line breaks leads to the same place.
+			i = j - 1
 		}
 		return false
 	}).WithLiterals(
@@ -2413,6 +2405,10 @@ func remoteFileInclusion() rules.Operator {
 	}
 	return op.Func("remote_file_inclusion", func(v []byte) bool {
 		// The URL may be the whole value or follow an "=" inside it.
+		// Where the path that start is in ends. Every URL before the same "?"
+		// shares it, so it is found once: looking for it again from each
+		// "=http://" took 140 ms for a value of 64 KB made of them.
+		end := 0
 		for start := 0; start < len(v); start++ {
 			if start > 0 && v[start-1] != '=' && v[start-1] != ',' {
 				continue
@@ -2423,7 +2419,7 @@ func remoteFileInclusion() rules.Operator {
 			// Cut at the first byte that ends a path: "?" and NUL are both
 			// used to hide the extension from a suffix check while the
 			// interpreter still resolves it.
-			end := start
+			end = max(end, start)
 			for end < len(v) && v[end] != '?' && v[end] != 0 && v[end] != '#' {
 				end++
 			}

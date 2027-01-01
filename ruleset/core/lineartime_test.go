@@ -19,6 +19,7 @@ var repeating = []string{
 	"$'", "$(", "$(/", "\n", " \n", ";\n",
 	"\x00", "\\00", "${", "${a", "$_get[", "?", ".php?", "alert(", "javascript:",
 	"{{", "(", "(&", "`", "'", "\"role\"", "#set", "/*", "$$",
+	"\r\n",
 }
 
 func TestOperatorsTakeLinearTime(t *testing.T) {
@@ -28,8 +29,10 @@ func TestOperatorsTakeLinearTime(t *testing.T) {
 	// Linear is 8 and quadratic is 64.
 	const most = 24
 
+	set := append(ruleOperators(t), LoopbackSSRFRule(1), CRLFHeaderRule(2),
+		WordPressHardeningRule(3), CommandSinkRule(4), SSRFParamRule(5), PathSinkRule(6), SQLSinkRule(7))
 	seen := map[string]bool{}
-	for _, r := range ruleOperators(t) {
+	for _, r := range set {
 		if seen[r.Op.Name()] {
 			continue
 		}
@@ -56,6 +59,15 @@ func TestOperatorsTakeLinearTime(t *testing.T) {
 					r.ID, r.Op.Name(), s, growth)
 			}
 		}
+	}
+}
+
+// Each URL looked for the end of its own path, which all of them share. The
+// square is small enough to hide at 8 KiB.
+func TestManyURLsTakeLinearTime(t *testing.T) {
+	took := evalTime(remoteFileInclusion(), strings.Repeat("=http://", 8<<10), 1)
+	if took > 20*time.Millisecond {
+		t.Errorf("64 KiB of URLs took %v", took)
 	}
 }
 
