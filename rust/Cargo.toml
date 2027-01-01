@@ -1,0 +1,38 @@
+# Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
+
+[workspace]
+resolver = "3"
+members = ["gwaf"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/gsoultan/gwaf"
+# Nothing is published until the port can replace the Go library.
+publish = false
+
+# gwaf reads hostile bytes inside somebody else's process, so a panic is an
+# outage the attacker chose. Everything that can panic on bad input is refused
+# at compile time instead of being reviewed for.
+[workspace.lints.rust]
+unsafe_code = "deny"
+missing_docs = "deny"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+unreachable = "deny"
+todo = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+[profile.bench]
+debug = true

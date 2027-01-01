@@ -1,0 +1,22 @@
+# Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
+
+[package]
+name = "gwaf"
+description = "An embeddable web application firewall library."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Everything listed here is inherited by every embedder without their consent,
+# so the list stays empty. The CI job fails if it does not.
+[dependencies]
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "stages"
+harness = false
