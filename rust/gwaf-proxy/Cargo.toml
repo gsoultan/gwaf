@@ -1,0 +1,25 @@
+# Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
+
+[package]
+name = "gwaf-proxy"
+description = "A reverse proxy that shows gwaf in front of an HTTP server."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[features]
+default = ["tls"]
+# HTTPS on both sides. It brings in rustls with aws-lc, which is partly C.
+tls = ["kinetio-http/tls"]
+
+[dependencies]
+gwaf = { path = "../gwaf" }
+gwaf-http = { path = "../gwaf-http" }
+kinetio = "0.3.6"
+kinetio-http = "0.2.6"
+
+[lints]
+workspace = true
