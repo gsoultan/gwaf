@@ -186,6 +186,7 @@ func (p *Parser) ExtractText(name []byte, data []byte, fn Emit) {
 		if start < 0 {
 			return true
 		}
+		at := start
 		run := data[start:end]
 		start = -1
 		if len(run) < minTextRun {
@@ -205,7 +206,7 @@ func (p *Parser) ExtractText(name []byte, data []byte, fn Emit) {
 		// binary the text was found.
 		p.path = append(p.path[:0], name...)
 		p.path = append(p.path, '@')
-		p.path = itoa(p.path, start)
+		p.path = itoa(p.path, at)
 		return fn(p.path, run, KindString)
 	}
 
