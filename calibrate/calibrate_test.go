@@ -295,3 +295,22 @@ func TestRuleCountedOncePerRequest(t *testing.T) {
 			"one false positive, not four", got)
 	}
 }
+
+// Rules of the body phase read arguments too, such as the one about GraphQL,
+// which may come in the query of a GET. They were measured only on
+// requests with a body, so the rest of a corpus said nothing about them.
+func TestBodyRulesAreMeasuredWithoutABody(t *testing.T) {
+	waf, err := calibrate.NewWAF()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := calibrate.Run(waf, []calibrate.Request{{Target: "/graphql?query=" + strings.Repeat("{a", 40) + strings.Repeat("}", 40)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range rep.Rules {
+		if r.ID == 10001 && r.Hits != 1 {
+			t.Errorf("rule %d matches %d requests, want 1", r.ID, r.Hits)
+		}
+	}
+}

@@ -71,6 +71,9 @@ func runGolden(args []string) error {
 		"infer.txt": func(w io.Writer) error {
 			return golden.WriteInferred(w, opts)
 		},
+		"calibrate.txt": func(w io.Writer) error {
+			return golden.WriteMeasured(w, corpus, opts)
+		},
 	}
 	if *only != "" {
 		maps.DeleteFunc(files, func(name string, _ func(io.Writer) error) bool { return name != *only })

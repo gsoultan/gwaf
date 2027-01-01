@@ -221,9 +221,11 @@ func Run(waf *gwaf.WAF, corpus []Request) (Report, error) {
 
 		if req.Body != "" {
 			tx.SetRequestBody([]byte(req.Body))
-			tx.ProcessRequestBody()
-			collect(tx, req, seen, fired)
 		}
+		// Rules of this phase read arguments as well, and a server runs it for
+		// requests without a body too.
+		tx.ProcessRequestBody()
+		collect(tx, req, seen, fired)
 		// Did anything at a blocking tier fire? Counted once per request: the
 		// question is how many requests look like attacks, not how many rules
 		// noticed.

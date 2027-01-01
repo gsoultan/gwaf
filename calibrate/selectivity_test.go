@@ -3,6 +3,7 @@
 package calibrate_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/gsoultan/gwaf"
@@ -221,5 +222,30 @@ func TestSelectivityRejectsAnEmptyCorpus(t *testing.T) {
 	w := selWAF(t, selRule(types.UserMin+1, op.Contains("x"), types.TargetArgs))
 	if _, err := calibrate.Selectivity(w, nil); err == nil {
 		t.Error("empty corpus accepted")
+	}
+}
+
+// A value that no transform changes is the value itself and not a copy, and the
+// next one was written over it. Literals were then counted in what was left.
+func TestSelectivityLeavesTheValuesAlone(t *testing.T) {
+	waf, err := calibrate.NewWAF()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The first is read as it is, and the others decoded.
+	long := "http://example.com/" + strings.Repeat("a", 80)
+	corpus := []calibrate.Request{{Target: "/", Args: map[string]string{"u": long, "v": strings.Repeat("%41", 12), "w": strings.Repeat("%42", 12)}}}
+	for range 20 {
+		rep, err := calibrate.Selectivity(waf, corpus)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range rep.Rules {
+			for _, l := range r.Literals {
+				if r.ID == 4019 && l.Literal == "://" && l.Requests != 1 {
+					t.Fatal("the literal :// is not found in a value that has it")
+				}
+			}
+		}
 	}
 }
