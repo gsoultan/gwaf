@@ -6,6 +6,11 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **Calibration measures body rules on every request.** They read arguments as
+  well and were run only for requests with a body, so what was known of their
+  false positives came from a part of the corpus.
+- **`gwaf lint -corpus` counts right.** Values were written over each other, so
+  the share of requests a rule runs on was off by up to five in a hundred.
 - **No part of a request can fill the audit log.** Method, address and route were
   written in full, so a method of 1 MB made a record of 6 MB. `target` is now
   always the kind, with the name in `key` alone, and `interpretation` is left out

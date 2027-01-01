@@ -101,20 +101,19 @@ func Selectivity(waf *gwaf.WAF, corpus []Request) (SelectivityReport, error) {
 
 		perLit := make([]int, len(lits))
 		hits := bitset.New(len(lits))
-		var scratch []byte
 
 		for i := range corpus {
 			hits.Reset()
 
 			for _, t := range cr.Rule.Targets {
 				for _, v := range values[i][t.Kind] {
-					scratch = applyChain(scratch[:0], v, cr.Rule.Transforms)
+					out := applyChain(v, cr.Rule.Transforms)
 					// Scan returns bytes scanned, for fuel accounting -- not a match
 					// count. Reading it as one reports every rule as nominated on
 					// every request, which is a number so obviously wrong it was
 					// caught on the first run; a subtler misreading would not have
 					// been. Nomination is what landed in the set.
-					auto.Scan(scratch, hits)
+					auto.Scan(out, hits)
 				}
 			}
 			if !hits.Empty() {
@@ -157,8 +156,12 @@ func Selectivity(waf *gwaf.WAF, corpus []Request) (SelectivityReport, error) {
 // This mirrors what the engine does per chain group. It is deliberately the
 // simple version — no interning, no prefix reuse — because it runs at build
 // time over a fixed corpus and correctness is worth more here than speed.
-func applyChain(dst, src []byte, chain []rules.Transform) []byte {
+//
+// What it returns is src itself when nothing changed, so it is not a buffer to
+// write the next value to.
+func applyChain(src []byte, chain []rules.Transform) []byte {
 	cur := src
+	var dst []byte
 	for _, t := range chain {
 		need := t.MaxOutputLen(len(cur))
 		if cap(dst) < need {
