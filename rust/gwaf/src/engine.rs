@@ -2,12 +2,13 @@
 
 //! Runs a phase of a ruleset over the values of a request.
 
+use crate::exception::{Exception, Subject};
 use crate::fuel::{Exhausted, FuelMeter, cost};
 use crate::prefilter::{Scratch, Transformed};
 use crate::readings::{Reading, Readings};
 use crate::rule::{EvalContext, Outcome};
 use crate::ruleset::{Group, Ruleset};
-use crate::types::{Phase, Span, TargetKind};
+use crate::types::{Phase, Severity, Span, TargetKind};
 use crate::values::{Values, View};
 
 /// One match.
@@ -17,20 +18,40 @@ pub(crate) struct Hit {
     pub(crate) rule: u32,
     pub(crate) outcome: Outcome,
     pub(crate) kind: TargetKind,
-    pub(crate) key: Box<[u8]>,
+    /// The key, in the transaction's buffer.
+    pub(crate) key: Span,
     /// Where in the transformed value it matched.
     pub(crate) span: Span,
     /// Whether the value was transformed, so that the span does not apply to
     /// what was sent.
     pub(crate) transformed: bool,
     pub(crate) reading: Reading,
-    pub(crate) matched: Box<[u8]>,
+    /// What matched, in [`Findings::bytes`].
+    pub(crate) matched: Span,
+}
+
+/// How many matches one phase keeps. A rule that only scores can match every
+/// value there is, and past this many the reader learns nothing new.
+const MAX_HITS: usize = 256;
+
+/// How much of a match is kept for showing.
+const MAX_MATCHED: usize = 4 << 10;
+
+/// What does not change while a phase is evaluated.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Scope<'a> {
+    pub(crate) origins: &'a [String],
+    pub(crate) exceptions: &'a [Exception],
+    /// The request path, by which exceptions are limited.
+    pub(crate) path: &'a [u8],
 }
 
 /// What a phase found.
 #[derive(Debug, Default)]
 pub(crate) struct Findings {
     pub(crate) hits: Vec<Hit>,
+    pub(crate) bytes: Vec<u8>,
+    worst: Severity,
     pub(crate) score: i32,
     /// Set when the last hit ended evaluation.
     pub(crate) terminal: bool,
@@ -41,9 +62,36 @@ pub(crate) struct Findings {
 impl Findings {
     pub(crate) fn clear(&mut self) {
         self.hits.clear();
+        self.bytes.clear();
+        self.worst = Severity::default();
         self.score = 0;
         self.terminal = false;
         self.evaluated = 0;
+    }
+
+    /// The bytes held for reuse.
+    pub(crate) fn retained(&self) -> usize {
+        self.hits.capacity() * size_of::<Hit>() + self.bytes.capacity()
+    }
+
+    /// Keeps a match. With no room left, one that ends evaluation or is worse
+    /// than all before it takes the last place, so that the rule a refusal names
+    /// is always among them.
+    fn push(&mut self, severity: Severity, hit: Hit, matched: &[u8]) {
+        if self.hits.len() >= MAX_HITS {
+            if !hit.outcome.is_terminal() && severity <= self.worst {
+                return;
+            }
+            self.hits.pop();
+        }
+        self.worst = self.worst.max(severity);
+        let shown = matched.get(..MAX_MATCHED).unwrap_or(matched);
+        let span = Span::new(self.bytes.len(), shown.len());
+        self.bytes.extend_from_slice(shown);
+        self.hits.push(Hit {
+            matched: span,
+            ..hit
+        });
     }
 }
 
@@ -74,7 +122,7 @@ impl Evaluator {
         rules: &Ruleset,
         phase: Phase,
         values: Values<'_>,
-        origins: &[String],
+        scope: &Scope<'_>,
         meter: &mut FuelMeter,
         out: &mut Findings,
     ) -> Result<(), Exhausted> {
@@ -82,7 +130,7 @@ impl Evaluator {
             if v.inert {
                 continue;
             }
-            match self.eval_value(rules, phase, v, values, origins, meter, out) {
+            match self.eval_value(rules, phase, v, values, scope, meter, out) {
                 Ok(()) => {}
                 Err(Stop::Terminal) => return Ok(()),
                 Err(Stop::Exhausted) => return Err(Exhausted),
@@ -98,7 +146,7 @@ impl Evaluator {
         phase: Phase,
         v: View<'_>,
         values: Values<'_>,
-        origins: &[String],
+        scope: &Scope<'_>,
         meter: &mut FuelMeter,
         out: &mut Findings,
     ) -> Result<(), Stop> {
@@ -111,8 +159,14 @@ impl Evaluator {
         let ctx = EvalContext {
             target: v.kind,
             key: v.key,
-            origins,
+            origins: scope.origins,
             values,
+        };
+        let visit = Visit {
+            rules,
+            scope,
+            ctx,
+            key: v.key_span,
         };
         for (reading, bytes) in self.readings.iter(v.data) {
             let wants = |g: usize| plan.groups.get(g).is_some_and(|g| g.reads(v.kind));
@@ -125,8 +179,7 @@ impl Evaluator {
                     let Some(group) = plan.groups.get(g) else {
                         return Ok(());
                     };
-                    let mut one =
-                        |place| eval_rule(rules, group, place, &ctx, t, reading, meter, out);
+                    let mut one = |place| visit.rule(group, place, t, reading, meter, out);
                     // A rule without literals sees the value as sent. Running it on
                     // every reading would multiply a cost nothing bounds.
                     if reading == Reading::VERBATIM {
@@ -145,57 +198,84 @@ impl Evaluator {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn eval_rule(
-    rules: &Ruleset,
-    group: &Group,
-    place: u32,
-    ctx: &EvalContext<'_>,
-    value: Transformed<'_>,
-    reading: Reading,
-    meter: &mut FuelMeter,
-    out: &mut Findings,
-) -> Result<(), Stop> {
-    let Some(&index) = group.rules.get(place as usize) else {
-        return Ok(());
-    };
-    let Some(rule) = rules.rule(index) else {
-        return Ok(());
-    };
-    if !rule.targets.iter().any(|t| t.matches(ctx.target, ctx.key)) {
-        return Ok(());
-    }
-    meter.spend(cost::RULE_DISPATCH)?;
-    meter.spend(rule.op.cost())?;
-    out.evaluated += 1;
-    let Some(span) = rule.op.eval(ctx, value.data) else {
-        return Ok(());
-    };
+/// One value on its way through a phase.
+struct Visit<'a> {
+    rules: &'a Ruleset,
+    scope: &'a Scope<'a>,
+    ctx: EvalContext<'a>,
+    key: Span,
+}
 
-    for action in rule.effective_actions() {
-        let outcome = action.run(ctx, span);
-        out.hits.push(Hit {
-            rule: index,
-            outcome,
-            kind: ctx.target,
-            key: ctx.key.into(),
-            span,
-            transformed: value.changed,
-            reading,
-            matched: matched(value.data, span).into(),
-        });
-        if let Outcome::Score(points) = outcome {
-            out.score = out.score.saturating_add(match points {
-                None | Some(0) => rule.severity.score(),
-                Some(n) => n,
-            });
+impl Visit<'_> {
+    fn rule(
+        &self,
+        group: &Group,
+        place: u32,
+        value: Transformed<'_>,
+        reading: Reading,
+        meter: &mut FuelMeter,
+        out: &mut Findings,
+    ) -> Result<(), Stop> {
+        let ctx = &self.ctx;
+        let Some(&index) = group.rules.get(place as usize) else {
+            return Ok(());
+        };
+        let Some(rule) = self.rules.rule(index) else {
+            return Ok(());
+        };
+        if !rule.targets.iter().any(|t| t.matches(ctx.target, ctx.key)) {
+            return Ok(());
         }
-        if outcome.is_terminal() {
-            out.terminal = true;
-            return Err(Stop::Terminal);
+        meter.spend(cost::RULE_DISPATCH)?;
+        meter.spend(rule.op.cost())?;
+        out.evaluated += 1;
+        let Some(span) = rule.op.eval(ctx, value.data) else {
+            return Ok(());
+        };
+        // Before the rule acts: an excepted match must neither score nor keep
+        // the values after it from being read.
+        let subject = Subject {
+            rule: rule.id,
+            derived_from: rule.derived_from,
+            path: self.scope.path,
+            target: ctx.target,
+            key: ctx.key,
+        };
+        if self.scope.exceptions.iter().any(|x| x.covers(&subject)) {
+            return Ok(());
         }
+
+        for action in rule.effective_actions() {
+            let outcome = action.run(ctx, span);
+            let hit = Hit {
+                rule: index,
+                outcome,
+                kind: ctx.target,
+                key: self.key,
+                span,
+                transformed: value.changed,
+                reading,
+                matched: Span::default(),
+            };
+            out.push(rule.severity, hit, matched(value.data, span));
+            if let Outcome::Score(points) = outcome {
+                out.score = out.score.saturating_add(points_of(points, rule.severity));
+            }
+            if outcome.is_terminal() {
+                out.terminal = true;
+                return Err(Stop::Terminal);
+            }
+        }
+        Ok(())
     }
-    Ok(())
+}
+
+/// What a match adds to the score.
+pub(crate) const fn points_of(points: Option<i32>, severity: Severity) -> i32 {
+    match points {
+        None | Some(0) => severity.score(),
+        Some(n) => n,
+    }
 }
 
 /// The bytes a match points at. A custom operator may point past the end.

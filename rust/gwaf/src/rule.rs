@@ -233,7 +233,7 @@ impl Outcome {
 /// Supplies values only the embedder has, such as a reputation score.
 ///
 /// Called at most once per transaction, and only when a rule reads it.
-pub trait Resolver: Send + Sync {
+pub trait Resolver: fmt::Debug + Send + Sync {
     /// The name rules refer to it by.
     fn name(&self) -> &str;
 

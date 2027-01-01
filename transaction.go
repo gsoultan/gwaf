@@ -1412,12 +1412,16 @@ func (tx *Transaction) schemaViolation() (Decision, bool) {
 	if tx.violation == schema.ViolationNone || tx.waf.cfg.schemaMode == SchemaObserve {
 		return Decision{}, false
 	}
+	detail := tx.violation.String()
+	if tx.violatedAt != "" {
+		detail += ": " + tx.violatedAt
+	}
 	d := Decision{
 		verdict:        VerdictBlock,
 		reason:         ReasonSchema,
 		status:         tx.waf.cfg.blockCode,
 		score:          tx.score,
-		detail:         tx.violation.String() + ": " + tx.violatedAt,
+		detail:         detail,
 		rulesEvaluated: tx.evaluated,
 	}
 	if tx.waf.cfg.mode == DetectionOnly {
@@ -1649,15 +1653,6 @@ func (tx *Transaction) ProcessRequestBody() Decision {
 	// A route declaring no body must not receive one; the origin has no code
 	// path for it, so anything sent is probing.
 	if tx.op != nil && tx.op.NoBody && tx.bodyLen > 0 {
-		if tx.waf.cfg.schemaMode != SchemaObserve {
-			return tx.finish(Decision{
-				verdict:        VerdictBlock,
-				reason:         ReasonSchema,
-				status:         tx.waf.cfg.blockCode,
-				detail:         "body sent to an operation that declares none",
-				rulesEvaluated: tx.evaluated,
-			})
-		}
 		if tx.violation == schema.ViolationNone {
 			tx.violation = schema.ViolationBody
 		}
@@ -2335,8 +2330,9 @@ func (tx *Transaction) oversizeExceeded() Decision {
 }
 
 // limitExceeded rejects input beyond a hard limit, per the fail mode.
-func (tx *Transaction) limitExceeded(string) Decision {
+func (tx *Transaction) limitExceeded(what string) Decision {
 	d := Decision{
+		detail:         what + " is over the limit",
 		reason:         ReasonLimit,
 		score:          tx.score,
 		status:         tx.waf.cfg.blockCode,
@@ -2348,8 +2344,12 @@ func (tx *Transaction) limitExceeded(string) Decision {
 	return tx.finish(d)
 }
 
-// finish records a terminal decision and notifies the callback.
+// finish records a terminal decision and notifies the callback. The first one
+// stands: a limit met in a later phase must not turn a block into something else.
 func (tx *Transaction) finish(d Decision) Decision {
+	if tx.decided {
+		return tx.decision
+	}
 	d.path = tx.reqPath
 	tx.decided = true
 	tx.decision = d

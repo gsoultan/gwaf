@@ -18,6 +18,8 @@ pub(crate) struct Value {
 pub(crate) struct View<'a> {
     pub(crate) kind: TargetKind,
     pub(crate) key: &'a [u8],
+    /// Where the key is in the transaction's buffer.
+    pub(crate) key_span: Span,
     pub(crate) data: &'a [u8],
     pub(crate) inert: bool,
 }
@@ -34,6 +36,7 @@ impl<'a> Values<'a> {
         self.items.iter().map(move |v| View {
             kind: v.kind,
             key: v.key.of(self.buf),
+            key_span: v.key,
             data: v.data.of(self.buf),
             inert: v.inert,
         })
