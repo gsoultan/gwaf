@@ -72,6 +72,9 @@ type Transaction struct {
 	// bodyParser extracts fields from structured bodies. It owns reusable
 	// buffers and is reset per body.
 	bodyParser body.Parser
+	// textParser finds the text inside a binary value while bodyParser is still
+	// at work on the document around it.
+	textParser body.Parser
 
 	// bodyErr records why a structured body could not be fully parsed.
 	bodyErr error
@@ -88,6 +91,10 @@ type Transaction struct {
 
 	// decodeBuf backs base64 decoding, reused across values.
 	decodeBuf []byte
+
+	// unwrapBuf holds a whole body that was sent as base64. Its fields are decoded
+	// into decodeBuf while it is being read, so it cannot be there itself.
+	unwrapBuf []byte
 
 	// inflateBuf backs Content-Encoding decompression, reused across requests.
 	inflateBuf []byte
@@ -265,10 +272,10 @@ const (
 
 // retained returns the working memory tx would hold on to in the pool.
 func (tx *Transaction) retained() int {
-	return tx.arena.Cap() + cap(tx.lineBuf) + cap(tx.decodeBuf) +
+	return tx.arena.Cap() + cap(tx.lineBuf) + cap(tx.decodeBuf) + cap(tx.unwrapBuf) +
 		cap(tx.inflateBuf) + cap(tx.frameBuf) + cap(tx.nestedBuf) + cap(tx.joinBuf) +
 		cap(tx.values)*valueSize + cap(tx.spans)*spanSize +
-		tx.bodyParser.Retained() + tx.eval.Retained()
+		tx.bodyParser.Retained() + tx.textParser.Retained() + tx.eval.Retained()
 }
 
 // Match is one rule that fired during a transaction.
@@ -1087,11 +1094,9 @@ func (tx *Transaction) recordBody(b []byte) {
 	// Decoded here rather than in the field-level base64 path, because there are
 	// no fields: the whole body is one run.
 	if body.IsBase64Body(b) {
-		if decoded, ok := body.DecodeBase64(tx.decodeBuf, b); ok && len(decoded) > 0 {
+		if decoded, ok := body.DecodeBase64(tx.unwrapBuf[:0], b); ok && len(decoded) > 0 {
+			tx.unwrapBuf = decoded
 			tx.recordUnframed(decoded)
-			// Retained only after the decoded bytes have been consumed, since
-			// decoded[:0] shares their backing array.
-			tx.decodeBuf = decoded[:0]
 			// The encoded form is recorded too. An origin that never decodes
 			// still sees these bytes, and evaluating both readings is the same
 			// rule followed everywhere else here.
@@ -1211,7 +1216,7 @@ func (tx *Transaction) recordText(frame int, b []byte) {
 		// nothing an operator can act on.
 		parsed := tx.bodyParser.ParseProtobuf(nil, b, func(n, v []byte, _ body.Kind) bool {
 			inert := tx.checkBodySchema(n, v)
-			tx.recordFieldBytes(types.TargetArgs, n, v, inert)
+			tx.recordValueBytes(types.TargetArgs, n, v, inert)
 			return true
 		})
 		if parsed {
@@ -1872,7 +1877,12 @@ func (tx *Transaction) recordValueBytes(kind types.TargetKind, key, value []byte
 
 	if body.IsBinary(decoded) {
 		tx.recordSerializedStream(kind, key, decoded)
-		tx.bodyParser.ExtractText(key, decoded, func(n, v []byte, _ body.Kind) bool {
+		tx.textParser.Reset(body.Limits{
+			MaxFields:    tx.waf.cfg.limits.MaxArgs,
+			MaxValueLen:  tx.waf.cfg.limits.MaxValueLen,
+			MaxTotalSize: tx.waf.cfg.limits.MaxBodySize,
+		})
+		tx.textParser.ExtractText(key, decoded, func(n, v []byte, _ body.Kind) bool {
 			tx.recordFieldBytes(kind, n, v, false)
 			return true
 		})
