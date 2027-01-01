@@ -23,7 +23,7 @@ pub(crate) struct View<'a> {
 }
 
 /// The values a phase evaluates.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Values<'a> {
     pub(crate) items: &'a [Value],
     pub(crate) buf: &'a [u8],

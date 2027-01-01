@@ -141,11 +141,13 @@ pub fn func(name: impl Into<String>, f: impl Fn(&[u8]) -> bool + Send + Sync + '
     }
 }
 
+type Test = dyn Fn(&[u8]) -> bool + Send + Sync;
+
 /// See [`func`].
 #[derive(Clone)]
 pub struct Func {
     name: String,
-    f: Arc<dyn Fn(&[u8]) -> bool + Send + Sync>,
+    f: Arc<Test>,
     literals: Box<[Box<[u8]>]>,
 }
 
