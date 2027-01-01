@@ -10,6 +10,9 @@
     clippy::indexing_slicing
 )]
 
+pub mod requests;
+pub mod rules;
+
 use gwaf::Transform;
 use gwaf::testing::{Prefilter, PrefilterBuilder};
 

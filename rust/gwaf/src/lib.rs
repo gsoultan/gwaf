@@ -7,18 +7,7 @@
 //! with a [`Decision`] at the end of each phase.
 //!
 //! ```
-//! use gwaf::detect::{Detector, sqli::Sqli};
-//! use gwaf::{Action, Confidence, Phase, Rule, TargetKind, Transform, Waf};
-//!
-//! let waf = Waf::builder()
-//!     .rules([Rule {
-//!         actions: vec![Action::Block],
-//!         confidence: Confidence::Certain,
-//!         msg: "SQL injection".into(),
-//!         transforms: vec![Transform::UrlDecode],
-//!         ..Rule::new(1_000_001, Phase::RequestHeaders, TargetKind::Args, Sqli.operator())
-//!     }])
-//!     .build()?;
+//! let waf = gwaf::Waf::builder().build()?;
 //!
 //! let mut tx = waf.transaction();
 //! tx.set_request_line("GET", "/search?q=1'%20OR%20'1'='1", "HTTP/1.1");
@@ -27,8 +16,8 @@
 //! # Ok::<(), gwaf::BuildError>(())
 //! ```
 //!
-//! The port from Go is not finished: there is no ruleset to start from yet. What
-//! is here is held to the Go engine's own answers by the files in `tests/`.
+//! The port from Go is not finished. What is here is held to the Go engine's own
+//! answers by the files in `tests/`.
 
 #![forbid(unsafe_code)]
 
@@ -48,6 +37,7 @@ mod recorder;
 mod request_body;
 mod rule;
 mod ruleset;
+pub mod rulesets;
 pub mod schema;
 mod stages;
 #[doc(hidden)]

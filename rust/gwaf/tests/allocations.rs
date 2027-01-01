@@ -17,12 +17,8 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use common::{golden_lines, parse_phases, read, unhex, values};
-use gwaf::detect::{Detector as _, shelli::Shelli, sqli::Sqli, ssti::Ssti, xss::Xss};
 use gwaf::testing::Scratch;
-use gwaf::{
-    Action, Confidence, Decision, Exhausted, FuelMeter, Phase, Rule, TargetKind, Transform, Waf,
-    cost,
-};
+use gwaf::{Confidence, Decision, Exhausted, FuelMeter, Waf, cost};
 
 struct Counting;
 
@@ -99,44 +95,22 @@ struct Request {
 }
 
 fn whole_requests() {
-    use TargetKind as T;
-    let request = [
-        T::RequestLine,
-        T::RequestHeaders,
-        T::RequestCookies,
-        T::Args,
-        T::ArgNames,
-        T::ArgsGet,
-        T::ArgsPost,
-        T::ArgsJoined,
-        T::RequestBody,
-        T::FileNames,
-    ];
-    let mut rules = Vec::new();
-    let mut add = |op: std::sync::Arc<dyn gwaf::Operator>| {
-        for (phase, targets) in [
-            (Phase::RequestHeaders, &request[..6]),
-            (Phase::RequestBody, &request[..]),
-            (Phase::ResponseBody, &[T::ResponseStatus, T::ResponseBody]),
-        ] {
-            let id = 1_000_001 + rules.len() as u32;
-            rules.push(Rule {
-                targets: targets.iter().map(|&t| t.into()).collect(),
-                transforms: vec![Transform::UrlDecode, Transform::Lowercase],
-                actions: vec![Action::Block],
-                confidence: Confidence::Certain,
-                op: std::sync::Arc::clone(&op),
-                ..Rule::new(id, phase, T::Args, Sqli.operator())
-            });
-        }
-    };
-    add(std::sync::Arc::new(Sqli.operator()));
-    add(std::sync::Arc::new(Xss.operator()));
-    add(std::sync::Arc::new(Shelli.operator()));
-    add(std::sync::Arc::new(Ssti.operator()));
-    let waf = Waf::builder().rules(rules).build().unwrap();
+    use gwaf::rulesets::core;
+    let waf = Waf::builder()
+        .rules([
+            core::loopback_ssrf(1_000_001),
+            core::command_sink(1_000_002),
+            core::sql_sink(1_000_003),
+            core::path_sink(1_000_004),
+            core::ssrf_parameter(1_000_005),
+        ])
+        .min_confidence(Confidence::Medium)
+        .origins(["shop.example.com"])
+        .build()
+        .unwrap();
 
-    let text = read("decisions.txt", "gwaf-golden-decisions 1\n");
+    let text = read("decisions.txt", "gwaf-golden-decisions 1\n")
+        + &read("rulesets.txt", "gwaf-golden-rulesets 1\n");
     let mut requests: Vec<Request> = text
         .split("\nr ")
         .skip(1)

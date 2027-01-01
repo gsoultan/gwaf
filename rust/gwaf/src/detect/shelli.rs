@@ -723,15 +723,16 @@ impl Operator for CommandSink {
         let convicts = |v: &[u8]| Shelli.analyze_command(v).score >= THRESHOLD;
         // The name was matched without the value's other readings, so the two
         // that hide a command are made here.
-        let mut decoded = Vec::new();
-        (convicts(command)
-            || command.iter().any(|c| matches!(c, b'%' | b'+'))
-                && Transform::UrlDecode.apply(command, &mut decoded)
-                && convicts(&decoded)
-            || {
-                decoded.clear();
-                fold_best_fit_if_present(command, &mut decoded) && convicts(&decoded)
-            })
+        ctx.with_scratch(|decoded| {
+            convicts(command)
+                || command.iter().any(|c| matches!(c, b'%' | b'+'))
+                    && Transform::UrlDecode.apply(command, decoded)
+                    && convicts(decoded)
+                || {
+                    decoded.clear();
+                    fold_best_fit_if_present(command, decoded) && convicts(decoded)
+                }
+        })
         .then(|| Span::new(0, value.len()))
     }
 

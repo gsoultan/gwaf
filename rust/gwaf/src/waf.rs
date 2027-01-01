@@ -13,6 +13,7 @@ use crate::exception::{Exception, ExceptionTooBroad};
 use crate::pool::Pool;
 use crate::rule::Rule;
 use crate::ruleset::{CompileError, Ruleset};
+use crate::rulesets;
 use crate::schema::Schema;
 use crate::transaction::Transaction;
 use crate::types::{Confidence, Phase, RuleId, TargetKind};
@@ -106,6 +107,7 @@ impl fmt::Debug for Config {
 #[must_use]
 pub struct Builder {
     config: Config,
+    core: bool,
     rules: Vec<Rule>,
 }
 
@@ -190,6 +192,13 @@ impl Builder {
         self.min_confidence(Confidence::from_paranoia_level(level))
     }
 
+    /// Leaves out the [core rules](crate::rulesets::core), so that only the rules
+    /// added are used.
+    pub const fn without_core_rules(mut self) -> Self {
+        self.core = false;
+        self
+    }
+
     /// Adds rules.
     pub fn rules(mut self, rules: impl IntoIterator<Item = Rule>) -> Self {
         self.rules.extend(rules);
@@ -239,7 +248,17 @@ impl Builder {
 
     /// Builds the firewall.
     pub fn build(self) -> Result<Waf, BuildError> {
-        let Self { config, mut rules } = self;
+        let Self {
+            config,
+            core,
+            rules: added,
+        } = self;
+        let mut rules = if core {
+            rulesets::core::rules()
+        } else {
+            Vec::new()
+        };
+        rules.extend(added);
         config.exceptions.iter().try_for_each(Exception::check)?;
         rules.retain(|r| r.confidence >= config.min_confidence);
         let rules = Arc::new(Ruleset::compile(rules)?);
@@ -263,7 +282,8 @@ pub(crate) struct Inner {
 }
 
 impl Waf {
-    /// Starts from the defaults: findings refuse a request with status 403, and
+    /// Starts from the defaults: the [core rules](crate::rulesets::core) are
+    /// used, findings refuse a request with status 403, and
     /// so does a request that could not be inspected in full.
     pub fn builder() -> Builder {
         Builder {
@@ -281,6 +301,7 @@ impl Waf {
                 exceptions: Vec::new(),
                 origins: Vec::new(),
             },
+            core: true,
             rules: Vec::new(),
         }
     }
