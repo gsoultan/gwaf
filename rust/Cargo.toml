@@ -2,7 +2,7 @@
 
 [workspace]
 resolver = "3"
-members = ["gwaf", "gwaf-http", "gwaf-openapi", "gwaf-patterns", "gwaf-seclang", "gwaf-tools"]
+members = ["gwaf", "gwaf-http", "gwaf-openapi", "gwaf-patterns", "gwaf-proxy", "gwaf-seclang", "gwaf-tools"]
 
 [workspace.package]
 version = "0.0.0"
