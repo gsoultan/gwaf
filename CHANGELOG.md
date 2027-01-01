@@ -6,6 +6,10 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **A regex rule with letters outside ASCII runs on what it matches.** The
+  literals taken from `É` or `(?i)é` were lower-cased in a way the prefilter does
+  not do, and U+FFFD was taken for text although it also matches a stray byte, so
+  such a rule was skipped on values it matches.
 - **A harmless mention no longer hides the attack after it.** Rules 4024, 4025
   and 5015 looked at the first place a name occurs and stopped there, so
   `(system) ... (system)('id')` passed. Rule 4016 gave up on a pattern longer

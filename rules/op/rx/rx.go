@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"regexp/syntax"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gsoultan/gwaf/rules"
 	"github.com/gsoultan/gwaf/types"
@@ -156,9 +157,33 @@ func ExtractLiterals(pattern string) []string {
 		if len(l) < minLiteral {
 			return nil
 		}
-		out = append(out, strings.ToLower(l))
+		out = append(out, lowerASCII(l))
 	}
 	return out
+}
+
+// lowerASCII folds the letters the prefilter folds, and no others. Folding "É" as
+// well would ask for bytes that a value the pattern matches does not contain.
+func lowerASCII(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + 'a' - 'A'
+		}
+	}
+	return string(b)
+}
+
+// literalText returns the text of a literal node, or "" when a match need not
+// contain it: outside ASCII the prefilter does not ignore case as (?i) does, and
+// U+FFFD also matches every byte that is not UTF-8.
+func literalText(re *syntax.Regexp) string {
+	for _, r := range re.Rune {
+		if r == utf8.RuneError || r >= utf8.RuneSelf && re.Flags&syntax.FoldCase != 0 {
+			return ""
+		}
+	}
+	return string(re.Rune)
 }
 
 // minLiteral is the shortest literal worth keying on.
@@ -189,7 +214,7 @@ func requiredLiterals(re *syntax.Regexp, depth int) []string {
 
 	switch re.Op {
 	case syntax.OpLiteral:
-		if s := string(re.Rune); s != "" {
+		if s := literalText(re); s != "" {
 			return []string{s}
 		}
 		return nil
@@ -231,8 +256,8 @@ func requiredLiterals(re *syntax.Regexp, depth int) []string {
 			consider([]string{prefix})
 		}
 		for i, sub := range re.Sub {
-			if sub.Op == syntax.OpLiteral {
-				run.WriteString(string(sub.Rune))
+			if text := literalText(sub); sub.Op == syntax.OpLiteral && text != "" {
+				run.WriteString(text)
 				continue
 			}
 			flush(re.Sub[i])
@@ -289,7 +314,7 @@ func literalPrefixes(re *syntax.Regexp, depth int) []string {
 
 	switch re.Op {
 	case syntax.OpLiteral:
-		if s := string(re.Rune); s != "" {
+		if s := literalText(re); s != "" {
 			return []string{s}
 		}
 		return nil
@@ -305,9 +330,9 @@ func literalPrefixes(re *syntax.Regexp, depth int) []string {
 		// Only a leading literal is fully consumed by its own prefix, so only
 		// then may the next element extend it. Anything else may match more
 		// than the prefix describes, and gluing would invent a constraint.
-		if re.Sub[0].Op == syntax.OpLiteral && len(re.Sub) > 1 {
+		if re.Sub[0].Op == syntax.OpLiteral && len(head) == 1 && len(re.Sub) > 1 {
 			if tail := literalPrefixes(re.Sub[1], depth+1); len(tail) > 0 {
-				if ext := extendAll(string(re.Sub[0].Rune), tail); len(ext) > 0 {
+				if ext := extendAll(head[0], tail); len(ext) > 0 {
 					return ext
 				}
 			}

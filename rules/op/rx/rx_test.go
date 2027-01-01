@@ -298,3 +298,37 @@ func TestOperatorSatisfiesTheInterface(t *testing.T) {
 		t.Error("Pattern() did not round-trip the source pattern")
 	}
 }
+
+// TestLiteralsOutsideASCIIAreSound asks for literals as the prefilter looks for
+// them, ignoring the case of ASCII letters only.
+func TestLiteralsOutsideASCIIAreSound(t *testing.T) {
+	lower := func(s string) string {
+		b := []byte(s)
+		for i, c := range b {
+			if 'A' <= c && c <= 'Z' {
+				b[i] = c + 'a' - 'A'
+			}
+		}
+		return string(b)
+	}
+	for _, c := range []struct{ pattern, value string }{
+		{"\u00c9COLE", "\u00c9COLE"},
+		{"(?i)\u00e9cole", "\u00c9COLE"},
+		{"(?i)\u00c9cole", "\u00e9cole"},
+		{"ab\\x{fffd}cd", "ab\xffcd"},
+		{"(?i)(\u00c9t\u00e9|abc)", "\u00e9T\u00c9"},
+	} {
+		if !regexp.MustCompile(c.pattern).MatchString(c.value) {
+			t.Fatalf("%q does not match %q", c.pattern, c.value)
+		}
+		literals := rx.ExtractLiterals(c.pattern)
+		found := len(literals) == 0
+		for _, l := range literals {
+			found = found || strings.Contains(lower(c.value), l)
+		}
+		if !found {
+			t.Errorf("%q matches %q, which has none of %q, so the rule never runs on it",
+				c.pattern, c.value, literals)
+		}
+	}
+}
