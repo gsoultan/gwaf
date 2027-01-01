@@ -33,7 +33,7 @@ components:
         either: {type: [integer, string]}
         perhaps: {anyOf: [{type: integer}, {type: "null"}]}
         other: {oneOf: [{type: integer}, {type: string}]}
-        version: {enum: [1.0, 1.10, 2026-01-01, yes, null]}
+        version: {enum: [1.0, 1.10, 1e6, 2026-01-01, yes, null]}
         name: {type: string, maxLength: 4}
         when: {type: string, format: date, nullable: true}
 paths:
@@ -106,6 +106,7 @@ func TestValidRequestsPass(t *testing.T) {
 		{"more than one type", "/things", "", "", with(`,"either":"x","other":"y"`)},
 		{"a number as written", "/things", "", "", with(`,"version":1.10`)},
 		{"a number as it is usually printed", "/things", "", "", with(`,"version":1.1`)},
+		{"a large number in an enum", "/things", "", "", with(`,"version":1000000`)},
 		{"a date in an enum", "/things", "", "", with(`,"version":"2026-01-01"`)},
 		{"a length in characters", "/things", "", "", with(`,"name":"日本語で"`)},
 		{"a parameter of any kind", "/things", "?q=abc&api_key=k&filter%5Ba%5D=1", "", with("")},

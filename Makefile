@@ -54,6 +54,7 @@ rust: rust-golden rust-deps
 rust-golden:
 	@mkdir -p rust/target
 	$(GO) run ./cmd/gwaf golden -o rust/target
+	cd schema/openapi && $(GO) run ./internal/golden -o ../../rust/target/openapi.txt
 
 ## rust-deps: fail if the Rust crate depends on anything.
 .PHONY: rust-deps

@@ -296,6 +296,19 @@ func TestJSONAndYAMLAgree(t *testing.T) {
 	}
 }
 
+// TestEscapesOfJSON covers what JSON may contain and YAML may not. Encoders
+// write these for any title with an emoji or a date in it.
+func TestEscapesOfJSON(t *testing.T) {
+	const doc = `{"openapi":"3.1.0","info":{"title":"\ud83d\ude00 24\/7"},"paths":{"\/a":{"get":{}}}}`
+	s, _, err := openapi.Parse([]byte(doc), openapi.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Lookup("GET", "/a"); !ok {
+		t.Error("the operation is missing")
+	}
+}
+
 // TestOptionsAreOffByDefault records why. Strict mode on an under-specified
 // document rejects real traffic, and most published documents are
 // under-specified.
