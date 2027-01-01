@@ -1,0 +1,18 @@
+# Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
+
+[package]
+name = "gwaf-seclang"
+description = "Turns ModSecurity rules into rules for gwaf."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+gwaf = { path = "../gwaf" }
+gwaf-patterns = { path = "../gwaf-patterns" }
+
+[lints]
+workspace = true

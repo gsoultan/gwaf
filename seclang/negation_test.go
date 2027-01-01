@@ -76,7 +76,6 @@ func TestNegatedRegexSurvivesGeneration(t *testing.T) {
 // the rule. CRS uses every one of these forms.
 func TestNegationIsNeverSilentlyDropped(t *testing.T) {
 	for _, tc := range []struct{ name, rule string }{
-		{"within", `SecRule REQUEST_METHOD "!@within GET POST" "id:1,phase:1,deny"`},
 		{"streq", `SecRule ARGS:a "!@streq expected" "id:1,phase:2,deny"`},
 		{"beginsWith", `SecRule REQUEST_URI "!@beginsWith /api" "id:1,phase:1,deny"`},
 		{"pm", `SecRule ARGS:a "!@pm alpha beta" "id:1,phase:2,deny"`},

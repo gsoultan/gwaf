@@ -6,6 +6,18 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **Imported SecLang rules have the confidence asked for.** They got the tier above
+  it, so rules imported as `Medium` blocked by default as `High` ones do, and
+  `Certain` became no tier at all.
+- **A SecLang rule without an ID no longer opens a hole.** An exclusion on it, such
+  as `!ARGS:comment`, became an exception for every rule.
+- **SecLang rules look at what they say.** `XML:/*` was the whole document with its
+  markup and is now the text in it. `FILES` was the body and is now the names of
+  the files. `@within` matched any value that contains one of the words, and now
+  one that is such a word. An escaped quote kept its backslash. Exceptions lacked
+  the `Prefix` of their rules and applied to none.
+- **A SecLang operator without its argument is reported and not imported.** It
+  matches every value, so a blocking rule blocked every request.
 - **A schema no longer refuses requests the API allows.** Query parameters were
   compared as they were sent, so every date-time a browser encodes was refused,
   and `user%5Fid` was not checked as `user_id` is. `MaxLength` counted bytes and

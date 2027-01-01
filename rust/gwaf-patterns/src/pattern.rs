@@ -60,12 +60,20 @@ pub struct Pattern {
 impl Pattern {
     /// Matches the values `pattern` matches, in any part.
     pub fn new(pattern: &str) -> Result<Self, PatternError> {
-        let regex = RegexBuilder::new(pattern)
-            .dfa_cache_limit(AUTOMATON_LIMIT)
-            .build()?;
+        let compile = || {
+            let regex = RegexBuilder::new(pattern)
+                .dfa_cache_limit(AUTOMATON_LIMIT)
+                .build()?;
+            Ok((regex, literals::required(pattern)))
+        };
+        let (regex, literals) = if pattern.contains(['(', '|', '{']) {
+            on_deep_stack(compile)?
+        } else {
+            compile()?
+        };
         Ok(Self {
             regex,
-            literals: literals::required(pattern),
+            literals,
             is_negated: false,
             caches: Mutex::default(),
         })
@@ -108,6 +116,24 @@ impl Pattern {
         let range = found.ok().flatten()?.range();
         Some(Span::new(range.start, range.len()))
     }
+}
+
+/// Runs `f`, which recurses as deeply as a pattern nests.
+///
+/// Groups may be a thousand deep, and `a{0,250}` is as deep as 250 of them. Without optimization that takes more than the 2 MiB a thread has,
+/// and running out of stack ends the process. Only what is used of a stack takes
+/// memory.
+fn on_deep_stack<T: Send>(f: impl Fn() -> T + Sync) -> T {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new().stack_size(16 << 20);
+        let done = thread.spawn_scoped(scope, &f).map(|t| t.join());
+        match done {
+            Ok(Ok(done)) => done,
+            Ok(Err(panic)) => std::panic::resume_unwind(panic),
+            // No thread can be had, and the stack at hand is mostly enough.
+            Err(_) => f(),
+        }
+    })
 }
 
 impl fmt::Debug for Pattern {

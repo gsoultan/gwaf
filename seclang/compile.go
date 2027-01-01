@@ -4,6 +4,7 @@ package seclang
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -19,7 +20,7 @@ type compiler struct {
 	opts    Options
 	file    string
 	report  Report
-	removed map[uint32]bool
+	removed [][2]uint32
 
 	// defaults carries SecDefaultAction, which applies to rules that do not
 	// state their own disruptive action.
@@ -78,7 +79,6 @@ func paranoiaGate(d directive) (level int, marker string, ok bool) {
 }
 
 func (c *compiler) run(ds []directive) rules.Set {
-	c.removed = map[uint32]bool{}
 	c.report.Directives = len(ds)
 
 	// Removals are collected first: SecRuleRemoveById commonly appears *after*
@@ -142,7 +142,7 @@ func (c *compiler) run(ds []directive) rules.Set {
 				strings.EqualFold(strings.Trim(d.Args[0], "'\""), c.endMarker) {
 				c.paranoia, c.endMarker = 0, ""
 			}
-		case "secaction", "secruleremovebyid",
+		case "secaction", "secruleremovebyid", "secruleupdatetargetbyid",
 			"secruleremovebytag", "secruleremovebymsg":
 			// SecAction is unconditional bookkeeping — setvar, initcol,
 			// skipAfter — and every one of those is cross-request state, which
@@ -179,7 +179,7 @@ func (c *compiler) run(ds []directive) rules.Set {
 	if len(c.removed) > 0 {
 		kept := set[:0]
 		for _, r := range set {
-			if !c.removed[uint32(r.ID)-c.opts.Prefix] {
+			if !c.isRemoved(uint32(r.ID) - c.opts.Prefix) {
 				kept = append(kept, r)
 			}
 		}
@@ -206,7 +206,7 @@ func (c *compiler) secRule(ds []directive, i int) (consumed int, out rules.Rule,
 	}
 
 	acts := actionsOf(argAt(d.Args, 2))
-	id := ruleIDOf(d.Args)
+	id := ruleIDOf([]string{argAt(d.Args, 2)})
 
 	// A chain is a conjunction across *different* variables, and gwaf evaluates
 	// a rule against one value at a time. The head is imported and the chained
@@ -232,17 +232,6 @@ func (c *compiler) secRule(ds []directive, i int) (consumed int, out rules.Rule,
 	if tSkip != "" {
 		c.skip(d.Line, id, "SecRule variables", tSkip)
 		return consumed, out, false
-	}
-	// Attached only once the rule is known to import. An exception for a rule
-	// that was skipped suppresses nothing and reads, to whoever audits the
-	// list later, as a hole somebody opened on purpose.
-	for _, e := range excl {
-		c.addException(rules.Exception{
-			RuleID: types.RuleID(id),
-			Target: e.Kind,
-			Key:    e.Key,
-			Note:   "SecLang !" + e.Key + " exclusion on rule " + strconv.FormatUint(uint64(id), 10),
-		})
 	}
 	if len(targets) == 0 {
 		c.skip(d.Line, id, "SecRule variables", "no variable maps to a gwaf target")
@@ -277,10 +266,22 @@ func (c *compiler) secRule(ds []directive, i int) (consumed int, out rules.Rule,
 		Msg:        messageOf(all),
 		Tags:       tagsOf(all),
 	}
-	if out.ID == 0 {
+	if id == 0 || out.ID == 0 {
 		c.skip(d.Line, 0, "SecRule", "no id: action, so the rule cannot be "+
 			"referenced in an audit log or an exception")
 		return consumed, out, false
+	}
+	// Attached only once the rule is known to import. An exception for a rule
+	// that was skipped suppresses nothing and reads, to whoever audits the
+	// list later, as a hole somebody opened on purpose. One for a rule without an
+	// ID is worse, as gwaf reads it as an exception for every rule.
+	for _, e := range excl {
+		c.addException(rules.Exception{
+			RuleID: types.RuleID(c.opts.Prefix + id),
+			Target: e.Kind,
+			Key:    e.Key,
+			Note:   "SecLang !" + e.Key + " exclusion on rule " + strconv.FormatUint(uint64(id), 10),
+		})
 	}
 	return consumed, out, true
 }
@@ -370,6 +371,14 @@ func (c *compiler) operator(name, arg string, negated bool) (rules.Operator, str
 			"configure this as policy instead", m)
 	}
 
+	if arg == "" {
+		switch name {
+		case "rx", "contains", "containsword", "beginswith", "endswith":
+			// A blocking rule that lost its argument would block every request.
+			return nil, "an empty argument is part of every value, so the rule would match all of them"
+		}
+	}
+
 	// Operators below that build a positive match from their argument have no
 	// way to carry a "!", and dropping it does not weaken the rule, it inverts
 	// it. CRS uses !@within, !@streq, !@pm, !@pmFromFile and !@beginsWith, and
@@ -382,7 +391,7 @@ func (c *compiler) operator(name, arg string, negated bool) (rules.Operator, str
 	// reasons.
 	if negated {
 		switch name {
-		case "streq", "beginswith", "pm", "pmf", "pmfromfile", "within",
+		case "streq", "beginswith", "pm", "pmf", "pmfromfile",
 			"detectsqli", "detectxss":
 			return nil, fmt.Sprintf("negated @%s cannot be expressed as a gwaf "+
 				"operator, and importing it without the negation would "+
@@ -456,13 +465,20 @@ func (c *compiler) operator(name, arg string, negated bool) (rules.Operator, str
 		return op.ContainsAny(phrases...), ""
 
 	case "within":
-		// @within asks whether the *value* is one of a list, which is Equals
-		// over a set rather than Contains.
-		phrases := strings.Fields(arg)
-		if len(phrases) == 0 {
+		// The list contains the value, not the other way around. ModSecurity
+		// accepts any part of the list, and what is meant is one of its words.
+		words := strings.Fields(arg)
+		if len(words) == 0 {
 			return nil, "no values"
 		}
-		return op.ContainsAny(phrases...), ""
+		for i := range words {
+			words[i] = regexpQuote(words[i])
+		}
+		o, err := newRegexOperator(`^(?:`+strings.Join(words, "|")+`)$`, negated)
+		if err != nil {
+			return nil, err.Error()
+		}
+		return o, ""
 
 	case "detectsqli":
 		// The one place the translation is an upgrade. ModSecurity shipped
@@ -534,25 +550,18 @@ func (c *compiler) targets(vars []string) ([]types.Target, []exclusion, string) 
 		// Between them they cover 145 of CRS's directives and essentially all
 		// of its XML usage.
 		//
-		// Both are substrings of the request body, which gwaf already inspects
-		// for an XML content type -- verified: SQL injection inside an element
-		// blocks on the body-phase rule. So they map to REQUEST_BODY, a
-		// superset that can widen a match but never miss one.
-		//
-		// The imprecision is real and worth stating: the body also contains tag
-		// names and markup, so an imported rule may match text an XPath would
-		// have excluded. For rules that are calibrated after import that is the
-		// right trade against dropping them, and the alternative -- a real
-		// XPath engine over a DOM -- is a parser and an allocation model that
-		// the hot path does not want.
+		// The XML parser hands both out as arguments of the body, so that is what
+		// they map to. The raw body is not: it also holds the markup, and it is
+		// every form and JSON document as well, so a rule about elements would
+		// match where one field ends and the next begins.
 		if strings.EqualFold(strings.TrimSpace(name), "XML") {
 			q := strings.TrimSpace(qualifier)
 			if q == "" || q == "/*" || q == "//@*" || q == "/*|//@*" {
-				out = append(out, types.Target{Kind: types.TargetRequestBody})
+				out = append(out, types.Target{Kind: types.TargetArgsPost})
 				continue
 			}
 			return nil, nil, fmt.Sprintf("XML XPath %q is not one of the whole-document "+
-				"forms gwaf can map to the request body", q)
+				"forms gwaf can map to the arguments of the body", q)
 		}
 
 		kind, ok := targetKind(strings.ToUpper(strings.TrimSpace(name)))
@@ -565,7 +574,20 @@ func (c *compiler) targets(vars []string) ([]types.Target, []exclusion, string) 
 		}
 		out = append(out, types.Target{Kind: kind, Name: strings.TrimSpace(qualifier)})
 	}
-	return out, excl, ""
+	// "ARGS|XML:/*" names the arguments of the body twice, and a rule should not
+	// look at them twice.
+	if slices.Contains(out, types.Target{Kind: types.TargetArgs}) {
+		out = slices.DeleteFunc(out, func(t types.Target) bool {
+			return t.Kind == types.TargetArgsPost || t.Kind == types.TargetArgsGet
+		})
+	}
+	var distinct []types.Target
+	for _, t := range out {
+		if !slices.Contains(distinct, t) {
+			distinct = append(distinct, t)
+		}
+	}
+	return distinct, excl, ""
 }
 
 func targetKind(name string) (types.TargetKind, bool) {
@@ -622,8 +644,12 @@ func targetKind(name string) (types.TargetKind, bool) {
 		// request an adopter sent in, which is also why the head-to-head
 		// false-positive figure for gwaf+CRS was overstated.
 		return types.TargetRequestLine, true
-	case "REQUEST_BODY", "MULTIPART_FILENAME", "FILES", "FILES_NAMES":
+	case "REQUEST_BODY":
 		return types.TargetRequestBody, true
+	case "MULTIPART_FILENAME", "FILES", "FILES_NAMES":
+		// Not the body these came from: CRS 920120 is a negated match that says
+		// what a file name may look like, and no body does.
+		return types.TargetFileNames, true
 	case "REQUEST_COOKIES":
 		return types.TargetRequestCookies, true
 	case "REQUEST_COOKIES_NAMES":
@@ -774,17 +800,19 @@ func (c *compiler) collectRemovals(spec string) {
 			continue
 		}
 		if !isRange {
-			c.removed[uint32(a)] = true
+			c.removed = append(c.removed, [2]uint32{uint32(a), uint32(a)})
 			continue
 		}
 		b, err2 := strconv.ParseUint(strings.TrimSpace(hi), 10, 32)
 		if err2 != nil {
 			continue
 		}
-		for id := a; id <= b && id-a < 100000; id++ {
-			c.removed[uint32(id)] = true
-		}
+		c.removed = append(c.removed, [2]uint32{uint32(a), uint32(b)})
 	}
+}
+
+func (c *compiler) isRemoved(id uint32) bool {
+	return slices.ContainsFunc(c.removed, func(r [2]uint32) bool { return r[0] <= id && id <= r[1] })
 }
 
 func phaseOf(acts []action) types.Phase {
@@ -888,7 +916,8 @@ func (c *compiler) confidence() types.Confidence {
 	if c.paranoia > 0 {
 		return types.ConfidenceFromParanoiaLevel(c.paranoia)
 	}
-	return types.Confidence(c.opts.DefaultConfidence)
+	// Tiers here start at one, and those of gwaf at zero.
+	return types.Confidence(c.opts.DefaultConfidence - 1)
 }
 
 // exclusion is a SecLang "!VAR:key" the compiler turns into a gwaf exception.
@@ -908,7 +937,7 @@ type exclusion struct {
 // them.
 func parseExclusion(v string) (exclusion, string) {
 	name, key, _ := strings.Cut(strings.TrimSpace(v), ":")
-	kind, ok := targetKind(strings.TrimSpace(name))
+	kind, ok := targetKind(strings.ToUpper(strings.TrimSpace(name)))
 	if !ok {
 		return exclusion{}, fmt.Sprintf("exclusion names variable %q, which has "+
 			"no gwaf equivalent", name)
@@ -955,6 +984,11 @@ func (c *compiler) updateTarget(line int, name string, args []string) {
 		c.skip(line, 0, name, "rule ID "+strconv.Quote(args[0])+" is not a number")
 		return
 	}
+	if c.opts.Prefix+uint32(id64) == 0 {
+		// gwaf reads an exception for rule zero as one for every rule.
+		c.skip(line, 0, name, "no rule has the ID 0")
+		return
+	}
 	id := uint32(id64)
 
 	for _, v := range splitVariables(args[1]) {
@@ -970,7 +1004,7 @@ func (c *compiler) updateTarget(line int, name string, args []string) {
 			continue
 		}
 		c.addException(rules.Exception{
-			RuleID: types.RuleID(id),
+			RuleID: types.RuleID(c.opts.Prefix + id),
 			Target: e.Kind,
 			Key:    e.Key,
 			Note:   "SecRuleUpdateTargetById " + strconv.FormatUint(id64, 10),

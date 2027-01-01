@@ -56,6 +56,7 @@ rust-golden:
 	$(GO) run ./cmd/gwaf golden -o rust/target
 	cd schema/openapi && $(GO) run ./internal/golden -o ../../rust/target/openapi.txt
 	cd schema/grpc && $(GO) run ./internal/golden -o ../../rust/target/grpc.txt
+	cd seclang && $(GO) run ./internal/golden -o ../rust/target/seclang.txt
 
 ## rust-deps: fail if the Rust crate depends on anything.
 .PHONY: rust-deps
