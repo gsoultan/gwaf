@@ -10,6 +10,7 @@
 //	gwaf lint                            report prefilter coverage and cost
 //	gwaf tune [-corpus FILE]             suggest narrow exceptions for measured FPs
 //	gwaf tune -schema [-corpus FILE]     draft an OpenAPI document from the same corpus
+//	gwaf golden -o FILE                  record the engine's answers for the Rust port
 package main
 
 import (
@@ -37,6 +38,8 @@ func main() {
 		err = runExplain(os.Args[2:])
 	case "tune":
 		err = runTune(os.Args[2:])
+	case "golden":
+		err = runGolden(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 		return
@@ -60,6 +63,7 @@ func usage() {
               corpus -- how much benign traffic each rule's literals admit
   explain     describe a rule, or replay a request and explain the outcome
   tune        suggest the narrowest exceptions for the false positives measured
+  golden      record the engine's answers, for checking the Rust port
 
     gwaf explain 7002
     gwaf explain -arg 'q=1'"'"' OR 1=1--'
@@ -72,7 +76,7 @@ A rule is *prefiltered* when its operator declares a required literal, and
 different properties: "101 rules, 101 prefiltered" is true of a ruleset whose
 literals are a quote and an equals sign. lint -corpus measures the second one.
 
-All four are compile-time tools. None runs on the request path, and none
+All five are compile-time tools. None runs on the request path, and none
 contains detection logic -- they are drivers over the library.
 
 tune prints Go for a human to read and paste; it never edits configuration.
