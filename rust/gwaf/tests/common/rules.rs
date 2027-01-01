@@ -26,15 +26,21 @@ pub fn assert_same_rules(text: &str, set: &str, rules: &[Rule]) {
     let prefix = format!("R {set} ");
     let want: Vec<&str> = text.lines().filter(|l| l.starts_with(&prefix)).collect();
     for (want, rule) in want.iter().zip(rules) {
-        // A literal that contains another one adds nothing, and is left out here.
-        let (want, literals) = want.rsplit_once(' ').unwrap();
-        let want = format!("{want} {}", needed(literals.split(',')));
-        assert_eq!(want, prefix.clone() + &describe(rule));
+        assert_eq!(
+            without_spare_literals(want),
+            prefix.clone() + &describe(rule)
+        );
     }
     assert_eq!(want.len(), rules.len());
 }
 
-fn describe(r: &Rule) -> String {
+/// A literal that contains another one adds nothing, and is left out here.
+pub fn without_spare_literals(line: &str) -> String {
+    let (line, literals) = line.rsplit_once(' ').unwrap();
+    format!("{line} {}", needed(literals.split(',')))
+}
+
+pub fn describe(r: &Rule) -> String {
     let list = |items: Vec<String>| {
         if items.is_empty() {
             return "-".to_owned();
@@ -56,6 +62,8 @@ fn describe(r: &Rule) -> String {
         match *r.actions {
             [Action::Block] => "block",
             [Action::Log] => "log",
+            [Action::Score] => "score",
+            [Action::Allow] => "allow",
             _ => "other",
         },
         r.op.cost(),

@@ -118,8 +118,11 @@ func lexArgs(line string) ([]string, error) {
 				case line[i] == '\\' && i+1 < len(line):
 					// ModSecurity keeps the backslash for the operator to see:
 					// "\\." inside an @rx is a literal dot, and unescaping here
-					// would hand the regex engine a different pattern.
-					cur.WriteByte(line[i])
+					// would hand the regex engine a different pattern. Only the
+					// quote is for this lexer.
+					if line[i+1] != quote {
+						cur.WriteByte(line[i])
+					}
 					cur.WriteByte(line[i+1])
 					i += 2
 				case line[i] == quote:

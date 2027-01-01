@@ -343,8 +343,15 @@ func inspect(waf *gwaf.WAF, in Input) (gwaf.Decision, map[uint32]bool) {
 	}
 
 	tx.SetRequestLine(method, uri, version)
+	hasType := false
 	for k, v := range in.Headers {
 		tx.AddRequestHeader(k, v)
+		hasType = hasType || strings.EqualFold(k, "Content-Type")
+	}
+	if !hasType && in.Data != "" {
+		// go-ftw completes the headers of a test, so a body without a type was
+		// written as a form. Without it no field of the body is read as one.
+		tx.AddRequestHeader("Content-Type", "application/x-www-form-urlencoded")
 	}
 
 	d := tx.ProcessRequestHeaders()

@@ -61,7 +61,7 @@ func WriteRulesets(w io.Writer, sets []Set, opts Options) error {
 	}
 	for _, s := range shipped {
 		for _, r := range s.set {
-			describeRule(bw, s.name, r)
+			DescribeRule(bw, s.name, r)
 		}
 	}
 
@@ -124,7 +124,8 @@ func newShipped(more ...gwaf.Option) (*configured, error) {
 	return &configured{waf: waf}, err
 }
 
-func describeRule(w io.Writer, set string, r rules.Rule) {
+// DescribeRule records one rule as [WriteRulesets] does.
+func DescribeRule(w io.Writer, set string, r rules.Rule) {
 	list := func(items []string) string {
 		if len(items) == 0 {
 			return "-"
@@ -144,12 +145,8 @@ func describeRule(w io.Writer, set string, r rules.Rule) {
 		literals = append(literals, hexOf(lowerASCII(l)))
 	}
 	slices.Sort(literals)
-	action := "block"
-	if len(r.Actions) == 1 && r.Actions[0].Name() == rules.Log.Name() {
-		action = "log"
-	}
 	fmt.Fprintf(w, "R %s %d %d %d %s %s %d %d %s %d %s %s %s %s\n", set, r.ID, r.DerivedFrom, r.Phase, list(targets),
-		list(chain), r.Severity, r.Confidence, action, r.Op.Cost(), strings.ReplaceAll(r.Op.Name(), " ", "_"),
+		list(chain), r.Severity, r.Confidence, r.Actions[0].Name(), r.Op.Cost(), strings.ReplaceAll(r.Op.Name(), " ", "_"),
 		hexOf([]byte(r.Msg)), list(tags), list(slices.Compact(literals)))
 }
 
