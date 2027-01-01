@@ -6,6 +6,10 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **An exception no longer switches off the rules after it.** A blocking rule
+  ends evaluation where it matches, and an exception was applied afterwards, so
+  an attack in any later field, header or rule was not looked at. Sending what
+  one field was excepted for was enough to hide an attack in another.
 - **What was not read is never reported as clean.** A request target, a plain
   body or a response body longer than `MaxValueLen`, and any value that arrived
   after `MaxArenaSize` was used up, were left out without a word, and the

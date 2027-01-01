@@ -563,8 +563,10 @@ derives. Under time pressure the exception a human writes is the rule-wide one.
 **Two bugs found by writing the tests:**
 1. **A suppressed hit still contributed its score**, so the request blocked one
    rule later with a message naming a rule the operator never excepted — the
-   most confusing possible outcome of adding an exception. `applyExceptions`
-   removes the score with the hit.
+   most confusing possible outcome of adding an exception. The evaluator asks
+   before the rule acts, so the match neither scores nor ends evaluation. Taking
+   it back afterwards left everything after an excepted block unread, which hid
+   an attack in any later field.
 2. **Generated mirrors have different IDs**, so an exception on the authored
    rule did not cover its body-phase counterpart. Added `Rule.DerivedFrom`: the
    mirror *is* the same detection at another phase, so the relationship is

@@ -1976,51 +1976,6 @@ func (tx *Transaction) appendValue(target types.Target, keySpan, dataSpan types.
 	})
 }
 
-// applyExceptions drops the hits an embedder has scoped away, and takes their
-// score with them.
-//
-// Removing the score matters as much as removing the hit. A suppressed finding
-// that still contributes to the anomaly total blocks the request anyway, one
-// rule later, with a message naming a rule the operator did not except -- which
-// is the most confusing possible outcome of adding an exception.
-//
-// Runs after evaluation rather than before it, because the exception is scoped
-// by target and key, and neither is known until a rule has actually matched
-// something. The cost lands only on requests that produced a hit.
-func (tx *Transaction) applyExceptions() {
-	xs := tx.waf.cfg.exceptions
-	if len(xs) == 0 || len(tx.result.Hits) == 0 {
-		return
-	}
-
-	kept := tx.result.Hits[:0]
-	for i := range tx.result.Hits {
-		h := &tx.result.Hits[i]
-		if _, ok := xs.Suppresses(h.Rule.Rule.ID, h.Rule.Rule.DerivedFrom,
-			tx.reqPath, h.Target, h.Key); ok {
-			if h.Outcome.Kind == rules.ActionScore {
-				score := h.Outcome.Score
-				if score == 0 {
-					score = h.Rule.Rule.Severity.Score()
-				}
-				tx.result.Score -= score
-			}
-			if h.Outcome.Terminal() {
-				tx.result.Terminal = false
-			}
-			continue
-		}
-		kept = append(kept, *h)
-	}
-	tx.result.Hits = kept
-
-	// A terminal action may have stopped evaluation early; if the rule that
-	// stopped it was excepted, the remaining hits still stand on their own.
-	if tx.result.Score < 0 {
-		tx.result.Score = 0
-	}
-}
-
 // AddResolver registers a source of embedder-supplied values for this request.
 //
 // A resolver is how a signal gwaf deliberately does not compute reaches a rule:
@@ -2121,9 +2076,8 @@ func (tx *Transaction) runPhase(phase types.Phase) Decision {
 	}
 
 	tx.result.Reset()
+	tx.eval.SetExceptions(tx.waf.cfg.exceptions, tx.reqPath)
 	tx.eval.Eval(tx.rs, phase, values, &tx.meter, &tx.result)
-
-	tx.applyExceptions()
 
 	tx.score += tx.result.Score
 	tx.evaluated += tx.result.RulesEvaluated
