@@ -67,7 +67,11 @@ func (o *addressOp) Eval(ctx *rules.EvalContext, value []byte) (rules.Match, boo
 	if !changed {
 		return rules.Match{}, false
 	}
-	return o.inner.Eval(ctx, canon)
+	if _, ok := o.inner.Eval(ctx, canon); !ok {
+		return rules.Match{}, false
+	}
+	// Where it is in the rewritten value says nothing about this one.
+	return rules.WholeValue(value), true
 }
 
 // addressLeads returns the byte sequences any inet_aton spelling of the address

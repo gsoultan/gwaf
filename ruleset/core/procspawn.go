@@ -176,15 +176,17 @@ func processSpawnSuspicious() rules.Operator {
 
 	return op.Func("process_spawn_suspicious", func(v []byte) bool {
 		for _, s := range weak {
-			i := indexOfFold(v, s)
-			if i < 0 {
-				continue
-			}
 			// The argument has to be there. A call being *made* has a command in
-			// it; a call being *discussed* does not.
-			rest := v[i+len(s):]
-			if quotedArgumentAt(rest) || nestedCallAt(rest) {
-				return true
+			// it; a call being *discussed* does not, and can come first.
+			for rest := v; ; {
+				i := indexOfFold(rest, s)
+				if i < 0 {
+					break
+				}
+				rest = rest[i+len(s):]
+				if quotedArgumentAt(rest) || nestedCallAt(rest) {
+					return true
+				}
 			}
 		}
 		return false

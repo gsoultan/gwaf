@@ -16,6 +16,8 @@
 package core
 
 import (
+	"bytes"
+
 	"github.com/gsoultan/gwaf/detect/graphql"
 	"github.com/gsoultan/gwaf/detect/javaser"
 	"github.com/gsoultan/gwaf/detect/ldapi"
@@ -28,7 +30,6 @@ import (
 	"github.com/gsoultan/gwaf/detect/xss"
 	"github.com/gsoultan/gwaf/rules"
 	"github.com/gsoultan/gwaf/rules/op"
-	"github.com/gsoultan/gwaf/rules/op/rx"
 	"github.com/gsoultan/gwaf/rules/transform"
 	"github.com/gsoultan/gwaf/types"
 )
@@ -1202,12 +1203,10 @@ func requestRules() rules.Set {
 			// strips whitespace, an ordinary JSON body carrying "path":"/e"
 			// would contain it.
 			//
-			// So this is the L2 fallback working as designed rather than an
-			// exception to it -- RE2, linear time, and prefiltered on the
-			// "preg_replace(" literals the pattern requires, so a request
-			// without them never reaches the regex. The alternation is spelled
-			// out per quote style because RE2 has no backreferences.
-			Op:         rx.MustNew(`preg_replace\('[^']{0,200}/e'|preg_replace\("[^"]{0,200}/e"`),
+			// The modifier is at the end of a quoted pattern, which a function
+			// finds without the limit a regular expression needed: a pattern of
+			// 201 characters used to get past it.
+			Op:         pregReplaceEval(),
 			Actions:    []rules.Action{rules.Block},
 			Severity:   types.SeverityCritical,
 			Confidence: types.Certain,
@@ -1321,7 +1320,7 @@ func requestRules() rules.Set {
 		{
 			ID:      IDDoubleExtension,
 			Phase:   types.PhaseRequestHeaders,
-			Targets: append([]types.Target{{Kind: types.TargetRequestURI}}, argTargets...),
+			Targets: argTargets,
 			// Deliberately the *decode* chain rather than the path chain: the
 			// point of "shell.php%00.jpg" is that the null byte survives to
 			// whatever does the extension check and truncates there.
@@ -1709,7 +1708,7 @@ func requestRules() rules.Set {
 		{
 			ID:         IDSystemPromptLeak,
 			Phase:      types.PhaseResponseBody,
-			Targets:    responseTargets,
+			Targets:    responseBodyTargets,
 			Transforms: []rules.Transform{transform.Lowercase},
 			// System Prompt Leakage -- a new entry in the 2026 OWASP LLM list --
 			// caught on the way out. The request-side rule above blocks the ask;
@@ -2447,6 +2446,30 @@ func remoteFileInclusion() rules.Operator {
 		".php", ".phtml", ".php3", ".php4", ".php5", ".php7", ".phps",
 		".inc", ".jsp", ".jspx", ".asp", ".aspx", ".cfm", ".cgi",
 	)
+}
+
+// pregReplaceEval reports a preg_replace whose quoted pattern ends in "/e".
+func pregReplaceEval() rules.Operator {
+	calls := []string{`preg_replace('`, `preg_replace("`}
+	return op.Func("preg_replace_eval", func(v []byte) bool {
+		for _, call := range calls {
+			for rest := v; ; {
+				i := indexOf(rest, call)
+				if i < 0 {
+					break
+				}
+				rest = rest[i+len(call):]
+				end := bytes.IndexByte(rest, call[len(call)-1])
+				if end < 0 {
+					break
+				}
+				if hasSuffixBytes(rest[:end], "/e") {
+					return true
+				}
+			}
+		}
+		return false
+	}).WithLiterals(calls...)
 }
 
 // configFileTraversal reports a relative traversal that ends at an application

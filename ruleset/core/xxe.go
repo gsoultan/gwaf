@@ -3,6 +3,8 @@
 package core
 
 import (
+	"bytes"
+
 	"github.com/gsoultan/gwaf/rules"
 	"github.com/gsoultan/gwaf/rules/op"
 )
@@ -99,20 +101,18 @@ func xsltRemoteInclude() rules.Operator {
 	schemes := []string{"http://", "https://", "ftp://", "jar:", "netdoc:"}
 
 	return op.Func("xslt_remote_include", func(v []byte) bool {
-		for _, el := range elements {
-			i := indexOfFold(v, el)
-			if i < 0 {
-				continue
-			}
-			rest := v[i+len(el):]
-			// Bound the scan to this element: the scheme has to be inside the
-			// tag that names it.
-			if end := indexOfFold(rest, ">"); end >= 0 {
-				rest = rest[:end]
-			}
-			for _, s := range schemes {
-				if indexOfFold(rest, s) >= 0 {
-					return true
+		// The scheme has to be inside the tag that names the element, and any
+		// include may be the remote one.
+		for tag := range bytes.SplitSeq(v, []byte(">")) {
+			for _, el := range elements {
+				i := indexOfFold(tag, el)
+				if i < 0 {
+					continue
+				}
+				for _, s := range schemes {
+					if indexOfFold(tag[i:], s) >= 0 {
+						return true
+					}
 				}
 			}
 		}
