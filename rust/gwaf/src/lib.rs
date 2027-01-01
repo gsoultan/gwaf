@@ -8,13 +8,14 @@
 //!
 //! ```
 //! use gwaf::detect::{Detector, sqli::Sqli};
-//! use gwaf::{Action, Confidence, Phase, Rule, TargetKind, Waf};
+//! use gwaf::{Action, Confidence, Phase, Rule, TargetKind, Transform, Waf};
 //!
 //! let waf = Waf::builder()
 //!     .rules([Rule {
 //!         actions: vec![Action::Block],
 //!         confidence: Confidence::Certain,
 //!         msg: "SQL injection".into(),
+//!         transforms: vec![Transform::UrlDecode],
 //!         ..Rule::new(1_000_001, Phase::RequestHeaders, TargetKind::Args, Sqli.operator())
 //!     }])
 //!     .build()?;
