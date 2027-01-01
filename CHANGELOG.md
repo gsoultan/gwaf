@@ -6,6 +6,10 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **No part of a request can fill the audit log.** Method, address and route were
+  written in full, so a method of 1 MB made a record of 6 MB. `target` is now
+  always the kind, with the name in `key` alone, and `interpretation` is left out
+  for an attack that is visible as it was sent, where it said "none".
 - **Imported SecLang rules have the confidence asked for.** They got the tier above
   it, so rules imported as `Medium` blocked by default as `High` ones do, and
   `Certain` became no tier at all.

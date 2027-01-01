@@ -141,3 +141,41 @@ func FuzzRecordIsBounded(f *testing.F) {
 		}
 	})
 }
+
+// The field is for the reading that found an attack which the bytes as sent do not
+// show. It said "none" on every other record.
+func TestInterpretationIsOnlyForHiddenAttacks(t *testing.T) {
+	w, err := gwaf.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]bool{"/?q=<script>alert(1)</script>": false, "/?q=%253Cscript%253Ealert(1)%253C/script%253E": true} {
+		tx := w.NewTransaction()
+		tx.SetRequestLine("GET", path, "HTTP/1.1")
+		rec := audit.NewRecord(tx.ProcessRequestHeaders(), audit.Context{}, time.Now())
+		if !rec.Blocked || (rec.Interpretation != "") != want {
+			t.Errorf("%s is recorded as found under %q", path, rec.Interpretation)
+		}
+		tx.Close()
+	}
+}
+
+// The method and the address are as much the client's as the path: net/http
+// takes a method of any length, and an address often comes from a header.
+func TestRequestOfAnySizeIsBounded(t *testing.T) {
+	w, err := gwaf.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx := w.NewTransaction()
+	defer tx.Close()
+	big := strings.Repeat("<", 1<<20)
+	rec := audit.NewRecord(tx.Decision(), audit.Context{Method: big, Path: big, ClientIP: big, Route: big}, time.Now())
+	b, err := json.Marshal(rec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b) > maxRecordBytes {
+		t.Errorf("the record has %d bytes, more than %d", len(b), maxRecordBytes)
+	}
+}

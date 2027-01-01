@@ -21,6 +21,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod audit;
 mod automaton;
 mod bits;
 mod body;
@@ -29,6 +30,7 @@ pub mod detect;
 mod engine;
 mod exception;
 mod fuel;
+pub mod metrics;
 pub mod op;
 mod pool;
 mod prefilter;

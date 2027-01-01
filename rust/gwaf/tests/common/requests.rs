@@ -13,7 +13,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
 
+use gwaf::audit::{Log, Record, Request};
 use gwaf::{Decision, Reason, Resolver, Transaction, Waf};
 
 use crate::common::{number, unhex};
@@ -49,13 +51,14 @@ pub fn compare(text: &str, configure: impl Fn(&str, &Out) -> Option<Waf>) -> Cou
         let Some(waf) = waf else { continue };
         out.lock().unwrap().clear();
         run(waf, record, &out, config.starts_with("values"));
-        let is_answer = |l: &&str| l.starts_with(['v', 'm', 'd']);
+        let is_answer = |l: &&str| l.starts_with(['v', 'm', 'd', 'j']);
         let want: Vec<&str> = record.lines().skip(1).filter(is_answer).collect();
         for line in &want {
             let f: Vec<&str> = line.split(' ').collect();
             let what = match f[0] {
                 "v" => format!("value of {}", f[1]),
                 "m" => format!("match of {}", number(f[1])),
+                "j" => "record".into(),
                 _ => format!("{} {}", f[2], f[3]),
             };
             *counts.entry(what).or_default() += 1;
@@ -69,7 +72,10 @@ pub fn compare(text: &str, configure: impl Fn(&str, &Out) -> Option<Waf>) -> Cou
         let got: Vec<&str> = got.lines().collect();
         // What is kept of a damaged body, and what the damage is called, is up to
         // how it is decompressed. Both must find it, and decide the same.
-        let verdict = |lines: &[&str]| lines.last()?.split(' ').nth(2).map(str::to_owned);
+        let verdict = |lines: &[&str]| {
+            let last = lines.iter().rfind(|l| l.starts_with('d'))?;
+            last.split(' ').nth(2).map(str::to_owned)
+        };
         if want.iter().any(|l| l.contains(" undecidable ")) && verdict(&got) == verdict(&want) {
             damaged += 1;
             continue;
@@ -141,13 +147,22 @@ fn run(waf: &Waf, record: &str, out: &Out, values: bool) {
     for (name, value) in pairs("h") {
         tx.add_request_header(name, value);
     }
+    let (method, path) = (unhex(head[1]), unhex(head[2]));
+    let request = Request {
+        method: &method,
+        path: &path,
+        client_ip: "192.0.2.1",
+        route: "<&\u{2028}\u{1}\u{8}\u{7f}>",
+    };
+    let times = lines("j").map(|l| l.split_once(' ').unwrap().0.parse().unwrap());
+    let mut log = times.map(|nanos| (nanos, request));
     let d = tx.process_request_headers();
-    describe(out, &tx, 1, &d);
+    describe(out, &tx, 1, &d, &mut log);
     if let Some(body) = lines("b").next() {
         tx.set_request_body(unhex(body));
     }
     let d = tx.process_request_body();
-    describe(out, &tx, 2, &d);
+    describe(out, &tx, 2, &d, &mut log);
     let Some(status) = lines("s").next() else {
         return;
     };
@@ -156,15 +171,21 @@ fn run(waf: &Waf, record: &str, out: &Out, values: bool) {
         tx.add_response_header(name, value);
     }
     let d = tx.process_response_headers();
-    describe(out, &tx, 3, &d);
+    describe(out, &tx, 3, &d, &mut log);
     for chunk in lines("c") {
         tx.write_response_body(unhex(chunk));
     }
     let d = tx.process_response_body();
-    describe(out, &tx, 4, &d);
+    describe(out, &tx, 4, &d, &mut log);
 }
 
-fn describe(out: &Out, tx: &Transaction, phase: u32, d: &Decision) {
+fn describe<'a>(
+    out: &Out,
+    tx: &Transaction,
+    phase: u32,
+    d: &Decision,
+    log: &mut impl Iterator<Item = (u64, Request<'a>)>,
+) {
     let mut out = out.lock().unwrap();
     for m in tx.matches() {
         writeln!(
@@ -204,6 +225,18 @@ fn describe(out: &Out, tx: &Transaction, phase: u32, d: &Decision) {
         hex(at.as_bytes())
     )
     .unwrap();
+    if is_accepted || !d.is_blocked() && f.is_none() {
+        return;
+    }
+    let (nanos, request) = log.next().unwrap_or_default();
+    let record = Record {
+        time: UNIX_EPOCH + Duration::from_nanos(nanos),
+        decision: d,
+        request,
+    };
+    let log = Log::new(Vec::new());
+    log.write(&record).unwrap();
+    writeln!(out, "j {nanos} {}", hex(&log.into_inner())).unwrap();
 }
 
 pub fn hex(b: &[u8]) -> String {
