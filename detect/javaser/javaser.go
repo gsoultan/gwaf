@@ -234,35 +234,28 @@ var lookupSchemes = []string{
 // scored first and on its own, because obfuscation is the reason to nest and no
 // template engine produces it. A scheme head is scored next. A plain
 // interpolation is scored last and barely, because it is ubiquitous.
+//
+// Interpolations left open all run to the end of the value, so no body is read
+// more than once however many there are.
 func scanInterpolation(v []byte) Signal {
 	var sigs Signal
+	outerEnd := 0
+	open := false
 	for i := 0; i+1 < len(v); i++ {
+		if v[i] == '}' {
+			open = false
+		}
 		if v[i] != '$' || v[i+1] != '{' {
 			continue
 		}
 		sigs |= SignalInterpolation
-
-		// Everything up to the matching close, bounded.
-		end := i + 2
-		depth := 1
-		nested := false
-		for end < len(v) && depth > 0 {
-			switch {
-			case v[end] == '$' && end+1 < len(v) && v[end+1] == '{':
-				depth++
-				nested = true
-				end++
-			case v[end] == '}':
-				depth--
-			}
-			end++
-		}
-		if nested {
+		// Nothing has closed since the last one opened, so this one is inside it.
+		if open {
 			sigs |= SignalNestedInterpolation
 		}
+		open = true
 
-		body := v[i+2 : min(end, len(v))]
-		if head, ok := interpolationHead(body); ok {
+		if head, ok := interpolationHead(v[i+2:]); ok {
 			for _, s := range lookupSchemes {
 				if equalFold(head, s) {
 					sigs |= SignalLookupScheme
@@ -270,6 +263,28 @@ func scanInterpolation(v []byte) Signal {
 				}
 			}
 		}
+
+		// What a nested body holds its outer one holds too.
+		if i < outerEnd {
+			continue
+		}
+
+		// Everything up to the matching close, bounded.
+		end := i + 2
+		depth := 1
+		for end < len(v) && depth > 0 {
+			switch {
+			case v[end] == '$' && end+1 < len(v) && v[end+1] == '{':
+				depth++
+				end++
+			case v[end] == '}':
+				depth--
+			}
+			end++
+		}
+		outerEnd = min(end, len(v))
+		body := v[i+2 : outerEnd]
+
 		// A type reference being invoked inside the interpolation.
 		if indexFold(body, "t(") >= 0 || indexByte(body, '@') >= 0 {
 			if indexFold(body, "java.") >= 0 || indexFold(body, "javax.") >= 0 {

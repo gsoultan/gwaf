@@ -167,7 +167,14 @@ func weightOf(s Signal) int {
 // that requirement every binary upload, which is full of NULs and never has
 // balanced parentheses, scored an embedded NUL plus an unbalanced parenthesis
 // and was refused as LDAP injection.
-func nulSignal(src []byte, at, j int) Signal {
+//
+// runEnd is where the run of NULs and whitespace last looked at stops. Every NUL
+// of a run asks about the same run, and reading it once for each costs the
+// square of its length.
+func nulSignal(src []byte, at, j int, runEnd *int) Signal {
+	if j < *runEnd {
+		j = *runEnd
+	}
 	for j < len(src) {
 		switch {
 		case src[j] == 0, src[j] == ' ', src[j] == '\t', src[j] == '\r', src[j] == '\n':
@@ -175,12 +182,14 @@ func nulSignal(src []byte, at, j int) Signal {
 		case src[j] == '\\' && j+2 < len(src) && src[j+1] == '0' && src[j+2] == '0':
 			j += 3
 		default:
+			*runEnd = j
 			if at > 0 && src[at-1] == ')' {
 				return SignalEmbeddedNull
 			}
 			return 0
 		}
 	}
+	*runEnd = j
 	return SignalNullByte
 }
 
@@ -236,6 +245,7 @@ func (d *Detector) Analyze(value []byte) Verdict {
 	// a clause boundary the value had no business containing.
 	depth := 0
 	minDepth := 0
+	nulRunEnd := 0
 	for i := 0; i < len(src); i++ {
 		switch src[i] {
 		case '(':
@@ -259,12 +269,12 @@ func (d *Detector) Analyze(value []byte) Verdict {
 				mark(SignalAlwaysTrueFilter, i-1, 2)
 			}
 		case '\x00':
-			mark(nulSignal(src, i, i+1), i, 1)
+			mark(nulSignal(src, i, i+1, &nulRunEnd), i, 1)
 		case '\\':
 			// "\00" is the escaped form, which several client libraries decode
 			// before building the filter.
 			if i+2 < len(src) && src[i+1] == '0' && src[i+2] == '0' {
-				mark(nulSignal(src, i, i+3), i, 3)
+				mark(nulSignal(src, i, i+3, &nulRunEnd), i, 3)
 			}
 		case '=':
 			// "=*" is a presence filter: true for every entry that has the

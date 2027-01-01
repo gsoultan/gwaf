@@ -302,6 +302,9 @@ func scanVariables(v []byte) Signal {
 		}
 	}
 
+	// Where the next ']' is. Subscripts that are never closed would each
+	// search the rest of the value for it.
+	bracket := 0
 	for i := 0; i < len(v); i++ {
 		if v[i] != '$' {
 			continue
@@ -342,12 +345,11 @@ func scanVariables(v []byte) Signal {
 		}
 		// Step over one subscript, so "$_GET[0](" is seen as a call.
 		if j < len(v) && v[j] == '[' {
-			for j < len(v) && v[j] != ']' {
-				j++
+			bracket = max(bracket, j)
+			for bracket < len(v) && v[bracket] != ']' {
+				bracket++
 			}
-			if j < len(v) {
-				j++
-			}
+			j = min(bracket+1, len(v))
 		}
 		if j < len(v) && v[j] == '(' {
 			sigs |= SignalVariableFunction

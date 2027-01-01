@@ -121,7 +121,8 @@ func jsContextInjection() rules.Operator {
 				// A call on the document's identity is self-evidencing.
 				rest := v[at+len(s):]
 				for _, id := range identity {
-					if j := indexOfFold(rest, id); j >= 0 && j <= 2 {
+					near := rest[:min(len(rest), len(id)+2)]
+					if indexOfFold(near, id) >= 0 {
 						return true
 					}
 				}
