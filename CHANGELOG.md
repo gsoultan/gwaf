@@ -6,6 +6,14 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **A large body's working memory is released when its transaction closes.**
+  Only the arena was trimmed on the way back to the pool; the transform stages,
+  readings and decode buffers were kept, several megabytes for a 1 MB body, and
+  then served small requests. Gateon on 2 cores with 128 clients uploading 1 MB
+  each peaked at 1,278 MiB before and about half of that after.
+- **Closing a transaction twice no longer pools it twice.** `Close` is documented
+  as safe to repeat, and a second call let two requests share one transaction.
+
 - **The Rust port has begun, in `rust/`.** It holds the fuel meter, the
   transforms and the literal prefilter, and cannot evaluate a rule yet, so the
   Go library remains the one to use. `gwaf golden` records what the Go engine

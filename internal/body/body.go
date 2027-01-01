@@ -138,6 +138,11 @@ func (p *Parser) Reset(limits Limits) {
 	p.fields = 0
 }
 
+// Retained returns the bytes p's reusable buffers occupy.
+func (p *Parser) Retained() int {
+	return cap(p.path) + cap(p.pathStack)*8 + cap(p.scratch)
+}
+
 // Fields returns how many leaves were emitted.
 func (p *Parser) Fields() int { return p.fields }
 

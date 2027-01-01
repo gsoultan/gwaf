@@ -464,6 +464,15 @@ func (s *Set) At(i int) Reading { return s.readings[i] }
 // All returns the readings built for the current value.
 func (s *Set) All() []Reading { return s.readings[:s.n] }
 
+// Retained returns the bytes s's reusable buffers occupy.
+func (s *Set) Retained() int {
+	n := 0
+	for _, b := range s.bufs {
+		n += cap(b)
+	}
+	return n
+}
+
 // Truncated reports that the value had more plausible readings than MaxReadings
 // allows, so the enumeration is incomplete.
 func (s *Set) Truncated() bool { return s.truncated }
