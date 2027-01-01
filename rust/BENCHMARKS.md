@@ -133,3 +133,49 @@ factor is not the language's.
 This covers the work R0 measured as 69% of a request (prefilter 39%, transforms
 30%). It is not a whole-request figure: rule evaluation, bodies and the semantic
 detectors are not ported yet.
+
+## R5: whole requests, Rust against Go
+
+2027-01-01, same kind of machine, 2 pinned cores, core ruleset. Three runs each,
+alternated; the middle one is shown. Repeat with `make rust-bench`. The requests
+are those of `TestLatencyDistribution`, 200,000 samples each.
+
+| Workload | Go p50 | Rust p50 | Go p99 | Rust p99 | Go p99.9 | Rust p99.9 |
+|---|---|---|---|---|---|---|
+| Benign GET, no body | 1.87 µs | 1.02 µs | 2.57 µs | 1.33 µs | 19.5 µs | 14.8 µs |
+| Benign GET with query arguments | 6.94 µs | 4.05 µs | 20.3 µs | 5.84 µs | 32.6 µs | 21.8 µs |
+| Benign POST, 1 KiB JSON | 29.7 µs | 16.3 µs | 50.8 µs | 32.7 µs | 80.8 µs | 39.8 µs |
+| Blocked SQL injection | 1.28 µs | 0.85 µs | 2.16 µs | 0.96 µs | 18.7 µs | 13.3 µs |
+
+Rust meets the strict p50 target for JSON (20 µs), which Go misses on this CPU.
+Both miss the one for query arguments (4 µs), Rust by 1%.
+
+| Benchmark | Go | Rust |
+|---|---|---|
+| BenignLargeBody, 1 MiB | 31.5 ms | 13.9 ms |
+| ResponseText, 256 KiB | 1.02 ms | 0.53 ms |
+| Attack | 1.85 µs | 1.08 µs |
+| ManyArgs, 200 arguments | 160 µs | 54.6 µs |
+| RulesetScaling, 10 to 10,000 rules | 428 to 437 ns | 448 to 470 ns |
+
+The last row is a request with nothing to inspect, and there Rust is about 5%
+slower. What it shows is that neither grows with the ruleset.
+
+### Over HTTP
+
+Requests per second on 2 cores, 64 keep-alive connections, with seven ordinary
+browser headers. The load generator, and for the proxies the backend, ran on the
+other two cores. The generator is a scratch tool and not in this repository, so
+take these as indicative.
+
+| Server | Request | Go | Rust |
+|---|---|---|---|
+| `net/http` middleware, `gwaf-http` | GET with query | 36,066 (p99 6.2 ms) | 99,709 (p99 1.3 ms) |
+| | POST, 0.9 KB JSON | 22,403 (8.9 ms) | 53,995 (2.1 ms) |
+| | SQL injection, refused | 96,144 (3.3 ms) | 226,982 (3.3 ms) |
+| `gwaf-proxy` | GET with query | 9,531 (17.7 ms) | 51,697 (2.1 ms) |
+| | POST, 0.9 KB JSON | 7,990 (20.8 ms) | 33,772 (3.0 ms) |
+| | SQL injection, refused | 71,164 (3.9 ms) | 159,010 (3.8 ms) |
+
+Memory was 17 to 23 MB for the Go processes and 9 to 17 MB for the Rust ones.
+With 512 connections the Go proxy took 103 MB and the Rust one 76 MB.

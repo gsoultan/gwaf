@@ -13,7 +13,7 @@
 use std::borrow::Cow;
 
 use super::{Detector, Lower, Verdict, from, head, literals, skip, starts_with};
-use crate::text::{is_alpha, is_space};
+use crate::text::{any, is_alpha, is_space};
 use crate::types::Span;
 
 signals! {
@@ -68,8 +68,15 @@ impl Detector for Xss {
             return Verdict::default();
         }
         let src = head(value, Self::WINDOW);
-        let signals =
-            scan_markup(src) | scan_breakout(src) | scan_handler(src) | scan_script_breakout(src);
+        let mut signals = scan_markup(src);
+        // Most values call nothing and assign nothing, and then there is no
+        // need to look for how they do it.
+        if any(src, |c| c == b'(') {
+            signals |= scan_script_breakout(src);
+        }
+        if any(src, |c| c == b'=') {
+            signals |= scan_breakout(src) | scan_handler(src);
+        }
         Verdict {
             signals,
             score: signals.score(),
@@ -219,6 +226,7 @@ fn word(src: &[u8], i: usize) -> (Lower, usize) {
 fn scan_markup(src: &[u8]) -> Signal {
     let mut found = Signal::NONE;
     let mut tags = TagWalker::new(src);
+    let calls = any(src, |c| c == b'(');
     let mut i = 0;
     while let Some(rest) = src.get(i..).filter(|r| !r.is_empty()) {
         match *rest {
@@ -251,12 +259,13 @@ fn scan_markup(src: &[u8]) -> Signal {
             }
             _ => {}
         }
-        let leads_sink = src.get(i).is_some_and(|c| {
-            matches!(
-                c.to_ascii_lowercase(),
-                b'e' | b's' | b'f' | b'a' | b'u' | b'c'
-            )
-        });
+        let leads_sink = calls
+            && src.get(i).is_some_and(|c| {
+                matches!(
+                    c.to_ascii_lowercase(),
+                    b'e' | b's' | b'f' | b'a' | b'u' | b'c'
+                )
+            });
         let starts_word = i
             .checked_sub(1)
             .and_then(|b| src.get(b))

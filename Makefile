@@ -70,6 +70,9 @@ rust-deps:
 rust-bench: rust-golden
 	$(GO) test ./internal/golden -run '^$$' -bench Stages -benchtime 3s
 	cd rust && cargo bench --bench stages
+	GWAF_BENCH_REPORT=1 $(GO) test -run TestLatencyDistribution -v . | grep -E '[µmn]s'
+	$(GO) test -run '^$$' -bench 'LargeBody|ResponseText$$|Attack|ManyArgs|RulesetScaling' .
+	cd rust && cargo bench --bench requests
 
 ## fmt: format the tree.
 .PHONY: fmt
