@@ -68,6 +68,7 @@
 package shelli
 
 import (
+	"bytes"
 	"sort"
 
 	"github.com/gsoultan/gwaf/internal/interpret"
@@ -520,6 +521,7 @@ func (d *Detector) AnalyzeIn(value []byte, commandSink bool) Verdict {
 
 // scanExpansions looks for the shell expansions that have no benign reading.
 func scanExpansions(src []byte, mark func(Signal, int, int)) {
+	lastEscape := bytes.LastIndexByte(src, '\\')
 	for i := 0; i < len(src); i++ {
 		if src[i] != '$' {
 			continue
@@ -533,7 +535,7 @@ func scanExpansions(src []byte, mark func(Signal, int, int)) {
 		case len(rest) > 0 && rest[0] == '\'':
 			// $'\x63' — ANSI-C quoting spells a command in escapes. Requiring
 			// an escape keeps ordinary "$'text'" out.
-			if j := indexByte(rest, '\''); j >= 0 && indexByte(rest[1:], '\\') >= 0 {
+			if lastEscape >= i+2 {
 				mark(SignalANSIQuoting, i, 2)
 			}
 
@@ -566,7 +568,16 @@ func substringExpansion(rest []byte) (int, bool) {
 }
 
 // scanCommandPositions walks separators and reads the token that follows each.
+//
+// Several separators can lead to the same token, such as every line break of a
+// run, and one token can hold many separators, such as "$($($(". What has been
+// read is therefore remembered: reading it again for each separator costs the
+// square of the value's length.
 func scanCommandPositions(src []byte, commandSink bool, mark func(Signal, int, int)) {
+	var glob globCounter
+	blankEnd := 0
+	seen, seenBacktick := -1, false
+
 	for i := 0; i < len(src); i++ {
 		sepLen, backtick := separatorAt(src, i)
 		if sepLen == 0 {
@@ -574,8 +585,14 @@ func scanCommandPositions(src []byte, commandSink bool, mark func(Signal, int, i
 		}
 
 		j := i + sepLen
-		for j < len(src) && isSpace(src[j]) {
-			j++
+		if j > blankEnd {
+			blankEnd = j
+			for blankEnd < len(src) && isSpace(src[blankEnd]) {
+				blankEnd++
+			}
+		}
+		if j < blankEnd {
+			j = blankEnd
 		}
 		// Brace expansion opens a command position without a space:
 		// ";{cat,/etc/passwd}" runs cat. Reading it here rather than as its own
@@ -587,10 +604,16 @@ func scanCommandPositions(src []byte, commandSink bool, mark func(Signal, int, i
 		if j >= len(src) {
 			return
 		}
+		// A backtick is held to a higher bar, so a token read after one is read
+		// again after any other separator.
+		if j == seen && (backtick || !seenBacktick) {
+			continue
+		}
+		seen, seenBacktick = j, backtick
 
 		// A path token built mostly of wildcards is a command whose name was
 		// never typed: /???/c?t.
-		if end, wilds := globToken(src, j); wilds >= 2 {
+		if end, wilds := glob.token(src, j); wilds >= 2 {
 			mark(SignalGlobCommand, j, end-j)
 			i = end - 1
 			continue
@@ -906,37 +929,46 @@ func pathWord(b []byte, sawComponent bool) string {
 	return string(b)
 }
 
-// globToken reports the end of a path-like token at i and how many wildcard
-// bytes it contains.
-func globToken(src []byte, i int) (end int, wildcards int) {
-	start := i
-	letters := 0
-	slash := false
+// globCounter counts what the token around a position is made of. Asked again
+// further along the same token, it takes off what was passed instead of counting
+// what remains.
+type globCounter struct {
+	at, end                     int
+	wildcards, letters, slashes int
+}
 
+func (g *globCounter) add(c byte, n int) {
+	switch {
+	case c == '?' || c == '*':
+		g.wildcards += n
+	case c == '/':
+		g.slashes += n
+	case isWordByte(c):
+		g.letters += n
+	}
+}
+
+// token reports the end of a path-like token at i and how many wildcard bytes it
+// contains.
+func (g *globCounter) token(src []byte, i int) (end int, wildcards int) {
 	// One exit, so every result is validated. An earlier version returned
 	// directly on hitting a separator, which skipped the checks below entirely:
 	// an ordinary Accept header — "…;q=0.9,image/avif,*/*;q=0.8" — was read as
 	// a token with two wildcards and reported, blocking every browser that
 	// sends one.
-scan:
-	for i < len(src) && !isSpace(src[i]) {
-		switch src[i] {
-		case '?', '*':
-			wildcards++
-		case ';', '|', '&', '`':
-			break scan
-		case '/':
-			slash = true
-		default:
-			if isWordByte(src[i]) {
-				letters++
-			}
+	if i < g.at || i >= g.end {
+		*g = globCounter{at: i, end: i}
+		for g.end < len(src) && !endsGlobToken(src[g.end]) {
+			g.add(src[g.end], 1)
+			g.end++
 		}
-		i++
+	}
+	for ; g.at < i; g.at++ {
+		g.add(src[g.at], -1)
 	}
 
 	switch {
-	case !slash:
+	case g.slashes == 0:
 		// A glob with no '/' is matched against the working directory, not
 		// PATH: "c?t" runs cat only if a file named cat sits in the cwd of a
 		// web application, which it does not, and otherwise the shell tries a
@@ -944,18 +976,26 @@ scan:
 		// "/???/c?t", and that is what this signal is for. Without the
 		// requirement, two '*' or '?' in a run of punctuation after an '&' --
 		// "6i5&Ap*md#*7", a password a generator produced -- was a command.
-		return i, 0
-	case letters == 0:
+		return g.end, 0
+	case g.letters == 0:
 		// Pure punctuation globs nothing. "*/*" is a media range, not a command
 		// whose name was hidden.
-		return i, 0
-	case wildcards*4 < i-start:
+		return g.end, 0
+	case g.wildcards*4 < g.end-i:
 		// A lone wildcard is a glob someone typed; a token that is mostly
 		// wildcards is a command name that was deliberately not typed.
-		return i, 0
+		return g.end, 0
 	default:
-		return i, wildcards
+		return g.end, g.wildcards
 	}
+}
+
+func endsGlobToken(c byte) bool {
+	switch c {
+	case ';', '|', '&', '`':
+		return true
+	}
+	return isSpace(c)
 }
 
 // maxGlobName bounds the basename globbedCommandPath will match. The longest

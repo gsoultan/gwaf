@@ -61,12 +61,24 @@ func (encodedQueryOp) Cost() types.Fuel { return types.CostLiteralMatch }
 
 // extBefore returns the extension of the path segment that ends at the end of
 // seg: what follows its last dot, or nil.
+//
+// It looks back only as far as the longest extension in the list reaches. A path
+// of nothing but question marks would otherwise be read back to its start from
+// each of them.
 func extBefore(seg []byte) []byte {
-	if i := bytes.LastIndexByte(seg, '/'); i >= 0 {
-		seg = seg[i+1:]
+	for i := len(seg) - 1; i >= max(0, len(seg)-1-maxServerSideExt); i-- {
+		switch seg[i] {
+		case '/':
+			return nil
+		case '.':
+			return seg[i+1:]
+		}
 	}
-	return extOf(seg)
+	return nil
 }
+
+// maxServerSideExt is the length of "htaccess", the longest in serverSideExt.
+const maxServerSideExt = 8
 
 // extAfter returns the extension of the name that starts at rest and runs to
 // the next slash or question mark.

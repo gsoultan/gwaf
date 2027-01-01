@@ -40,6 +40,8 @@
 package xss
 
 import (
+	"bytes"
+
 	"github.com/gsoultan/gwaf/internal/scan"
 	"github.com/gsoultan/gwaf/rules"
 	"github.com/gsoultan/gwaf/types"
@@ -312,6 +314,7 @@ func (d *Detector) Analyze(value []byte) Verdict {
 // scanMarkup walks the value looking for tag, scheme, and sink structure.
 func scanMarkup(src []byte) Signal {
 	var sigs Signal
+	var tags tagWalker
 
 	for i := 0; i < len(src); i++ {
 		switch src[i] {
@@ -359,11 +362,7 @@ func scanMarkup(src []byte) Signal {
 			// name=value attribute, relying on surrounding markup to complete
 			// it. Such a payload still needs an attribute or a handler to do
 			// anything, and both are detected independently.
-			completed, attrSigs := scanTag(src, j)
-			if executingTags[name] && completed {
-				sigs |= SignalExecutingTag
-			}
-			sigs |= attrSigs
+			tags.open(src, j, executingTags[name])
 			i = j - 1
 
 		case 'j', 'J', 'v', 'V', 'l', 'L', 'm', 'M', 'd', 'D':
@@ -420,75 +419,222 @@ func scanMarkup(src []byte) Signal {
 			}
 		}
 	}
-	return sigs
+	return sigs | tags.finish(src)
 }
 
-// scanTag walks attributes from just after a tag name to the closing bracket.
+// tagWalker walks the attributes of every tag in a value, from just after the
+// tag's name to the closing bracket.
 //
 // Position is what matters. "onerror" as a word in prose is nothing; "onerror="
 // between a tag name and its '>' is a handler the browser will run.
 //
-// The first result reports whether this is markup at all: a tag is markup when
-// it is completed by '>' or carries at least one attribute. A bare name
-// followed by a quote, with no '>' after it, is text about a tag.
-func scanTag(src []byte, i int) (completed bool, sigs Signal) {
-	sawAttr := false
+// A tag with no '>' runs to the end of the value, and the next '<' opens another
+// inside it, so walking each tag on its own reads "<a<a<a" once per tag: 64 KB
+// of it held a core for seconds. Two walks that reach the same byte between
+// attributes go on identically from there, so they are joined. Walks that have
+// not met are inside an attribute value, and a value ends at the next single
+// quote, double quote or blank, so only a handful can be apart at once.
+type tagWalker struct {
+	walks   [maxTagWalks]tagWalk
+	n       int
+	sigs    Signal
+	single  nextByte
+	double  nextByte
+	bareEnd int
+	// bareFrom is the lowest offset whose unquoted value is known to end at
+	// bareEnd.
+	bareFrom int
+	// lastExpression is one past the last "expression", once looked for.
+	lastExpression int
+	searched       bool
+}
 
-	for i < len(src) && src[i] != '>' {
-		// Attribute names may be separated by whitespace or, in browsers, by
-		// '/' — which is why "<svg/onload=alert(1)" works.
-		if isSpace(src[i]) || src[i] == '/' {
-			i++
-			continue
+// maxTagWalks is above what can be apart at once. Should that reasoning be
+// wrong, the walk that does not fit is run to its end on its own, which is
+// slower and finds the same.
+const maxTagWalks = 8
+
+type tagWalk struct {
+	at int
+	// executing means a tag that executes was opened and has not yet proved to
+	// be markup, by being completed with '>' or by carrying an attribute. A bare
+	// name followed by a quote, with no '>' after it, is text about a tag.
+	executing bool
+}
+
+// open starts a walk at i, just after a tag's name.
+func (w *tagWalker) open(src []byte, i int, executing bool) {
+	w.advance(src, i)
+	for k := range w.n {
+		if w.walks[k].at == i {
+			w.walks[k].executing = w.walks[k].executing || executing
+			return
 		}
-		if !isAlpha(src[i]) {
-			i++
-			continue
-		}
-
-		nameStart := i
-		for i < len(src) && isNameByte(src[i]) {
-			i++
-		}
-		attr := lowerWord(src[nameStart:i])
-
-		// Skip to the value, if any.
-		j := i
-		for j < len(src) && isSpace(src[j]) {
-			j++
-		}
-		if j < len(src) && src[j] == '=' {
-			// A real attribute is name=value. A bare word is not: the text
-			// following an unclosed tag name is full of words, and counting
-			// those as attributes is what let a SecLang directive
-			// ("...msg:'possible xss'...") read as markup.
-			sawAttr = true
-			j++
-			for j < len(src) && isSpace(src[j]) {
-				j++
-			}
-
-			// An event handler with a value is executable code.
-			if isEventHandler(attr) {
-				sigs |= SignalEventHandler
-			}
-			if isURIAttr(attr) && matchesScheme(src, j) {
-				sigs |= SignalSchemeInAttribute
-			}
-			if attr == "style" && hasFoldedSub(src[j:], "expression") {
-				sigs |= SignalStyleExpression
-			}
-
-			// Step over the value so its contents are not read as attributes.
-			i = skipAttrValue(src, j)
-			continue
-		}
-
-		// A bare handler attribute with no value cannot execute, so it is not
-		// reported: "<div onerror>" does nothing.
-		i = j
 	}
-	return i < len(src) || sawAttr, sigs
+	t := tagWalk{at: i, executing: executing}
+	if w.n == len(w.walks) {
+		for w.step(src, &t) {
+		}
+		return
+	}
+	w.walks[w.n] = t
+	w.n++
+}
+
+// finish runs every walk to its end.
+func (w *tagWalker) finish(src []byte) Signal {
+	w.advance(src, len(src)+1)
+	return w.sigs
+}
+
+// advance brings every walk to its first stop at or after i, and joins those
+// that stop at the same place.
+func (w *tagWalker) advance(src []byte, i int) {
+	kept := 0
+next:
+	for k := range w.n {
+		t := w.walks[k]
+		for t.at < i {
+			if !w.step(src, &t) {
+				continue next
+			}
+		}
+		for m := range kept {
+			if w.walks[m].at == t.at {
+				w.walks[m].executing = w.walks[m].executing || t.executing
+				continue next
+			}
+		}
+		w.walks[kept] = t
+		kept++
+	}
+	w.n = kept
+}
+
+// step reads one attribute, or one byte between attributes, and reports whether
+// the tag goes on.
+func (w *tagWalker) step(src []byte, t *tagWalk) bool {
+	i := t.at
+	if i >= len(src) {
+		return false
+	}
+	if src[i] == '>' {
+		if t.executing {
+			w.sigs |= SignalExecutingTag
+		}
+		return false
+	}
+	// Attribute names may be separated by whitespace or, in browsers, by '/',
+	// which is why "<svg/onload=alert(1)" works.
+	if !isAlpha(src[i]) {
+		t.at = i + 1
+		return true
+	}
+
+	nameStart := i
+	for i < len(src) && isNameByte(src[i]) {
+		i++
+	}
+	attr := lowerWord(src[nameStart:i])
+	for i < len(src) && isSpace(src[i]) {
+		i++
+	}
+	t.at = i
+	if i >= len(src) || src[i] != '=' {
+		return true
+	}
+
+	// A real attribute is name=value. A bare word is not: the text following an
+	// unclosed tag name is full of words, and counting those as attributes is
+	// what let a SecLang directive ("...msg:'possible xss'...") read as markup.
+	if t.executing {
+		w.sigs |= SignalExecutingTag
+		t.executing = false
+	}
+	i++
+	for i < len(src) && isSpace(src[i]) {
+		i++
+	}
+
+	// An event handler with a value is executable code.
+	if isEventHandler(attr) {
+		w.sigs |= SignalEventHandler
+	}
+	if isURIAttr(attr) && matchesScheme(src, i) {
+		w.sigs |= SignalSchemeInAttribute
+	}
+	if attr == "style" && i < w.expressionEnd(src) {
+		w.sigs |= SignalStyleExpression
+	}
+
+	// Step over the value so its contents are not read as attributes.
+	t.at = w.valueEnd(src, i)
+	return true
+}
+
+// valueEnd returns the offset just past the attribute value at i.
+func (w *tagWalker) valueEnd(src []byte, i int) int {
+	if i >= len(src) {
+		return i
+	}
+	switch src[i] {
+	case '"':
+		return min(w.double.find(src, i+1, '"')+1, len(src))
+	case '\'':
+		return min(w.single.find(src, i+1, '\'')+1, len(src))
+	}
+	if i < w.bareFrom || i > w.bareEnd {
+		end := i
+		for end < len(src) && !isSpace(src[end]) && src[end] != '>' {
+			end++
+			if end == w.bareFrom {
+				end = w.bareEnd
+				break
+			}
+		}
+		w.bareFrom, w.bareEnd = i, end
+	}
+	return w.bareEnd
+}
+
+// expressionEnd returns one past the offset of the last "expression", or 0.
+func (w *tagWalker) expressionEnd(src []byte) int {
+	if !w.searched {
+		w.searched = true
+		for i := len(src) - len("expression"); i >= 0; i-- {
+			if hasFoldedPrefix(src[i:], "expression") {
+				w.lastExpression = i + 1
+				break
+			}
+		}
+	}
+	return w.lastExpression
+}
+
+// nextByte remembers where the next of some byte is, so that asking again from
+// further along does not read the same stretch again. Input made of openings
+// that are never closed otherwise costs the square of its length.
+type nextByte struct{ from, at int }
+
+// find returns the offset of the first c at or after i, or len(src).
+func (n *nextByte) find(src []byte, i int, c byte) int {
+	if i >= len(src) {
+		return len(src)
+	}
+	if i < n.from {
+		if k := bytes.IndexByte(src[i:n.from], c); k >= 0 {
+			return i + k
+		}
+		n.from = i
+		return n.at
+	}
+	if i > n.at || n.at == 0 {
+		n.from, n.at = i, len(src)
+		if k := bytes.IndexByte(src[i:], c); k >= 0 {
+			n.at = i + k
+		}
+	}
+	return n.at
 }
 
 // scanHandlerAssignment finds an event-handler name assigned a function call,
@@ -556,6 +702,13 @@ func scanHandlerAssignment(src []byte) Signal {
 // scanBreakout looks for a quote that closes an attribute followed by what
 // looks like a new attribute, which is the shape of escaping attr="...".
 func scanBreakout(src []byte) Signal {
+	// An unquoted value runs to the next blank, over any quotes in it, and each
+	// of those quotes is then tried as a breakout of its own. They all arrive at
+	// that same blank, so where it is, and that the walk going on from there
+	// found nothing, are remembered instead of worked out once per quote.
+	blankFrom, blank := 0, -1
+	deadEnd, deadSteps := -1, 0
+
 	for i := 0; i < len(src); i++ {
 		if src[i] != '"' && src[i] != '\'' {
 			continue
@@ -608,6 +761,7 @@ func scanBreakout(src []byte) Signal {
 		// an unquoted value ends at whitespace exactly as HTML says it does, so
 		// the walk cannot slide across a sentence. The step count is bounded
 		// because everything on this path takes attacker input.
+		landed := false
 		for steps := 0; steps < maxBreakoutAttrs; steps++ {
 			nameStart := j
 			for j < len(src) && isNameByte(src[j]) {
@@ -648,10 +802,23 @@ func scanBreakout(src []byte) Signal {
 						break
 					}
 					j++ // past the closing quote
-				} else {
+				} else if landed {
 					for j < len(src) && !isSpace(src[j]) {
 						j++
 					}
+				} else {
+					landed = true
+					if j < blankFrom || j > blank {
+						blankFrom, blank = j, j
+						for blank < len(src) && !isSpace(src[blank]) {
+							blank++
+						}
+					}
+					j = blank
+					if j == deadEnd && steps >= deadSteps {
+						break
+					}
+					deadEnd, deadSteps = j, steps
 				}
 				if !skipAttrSep(src, &j) {
 					break
@@ -939,27 +1106,6 @@ func hasFoldedPrefixAt(src []byte, i int, want string) bool {
 	return true
 }
 
-// skipAttrValue advances past a quoted or bare attribute value.
-func skipAttrValue(src []byte, i int) int {
-	if i >= len(src) {
-		return i
-	}
-	if q := src[i]; q == '"' || q == '\'' {
-		i++
-		for i < len(src) && src[i] != q {
-			i++
-		}
-		if i < len(src) {
-			i++
-		}
-		return i
-	}
-	for i < len(src) && !isSpace(src[i]) && src[i] != '>' {
-		i++
-	}
-	return i
-}
-
 // hasMarkupAfter reports whether a tag opens after position i, which is what
 // makes closing a raw-text element useful to an attacker.
 func hasMarkupAfter(src []byte, i int) bool {
@@ -989,15 +1135,6 @@ func hasFoldedPrefix(src []byte, want string) bool {
 		}
 	}
 	return true
-}
-
-func hasFoldedSub(src []byte, want string) bool {
-	for i := 0; i+len(want) <= len(src); i++ {
-		if hasFoldedPrefix(src[i:], want) {
-			return true
-		}
-	}
-	return false
 }
 
 func fold(c byte) byte {
@@ -1117,6 +1254,11 @@ func (o *operator) Cost() types.Fuel { return types.CostLiteralMatch * 4 }
 // string it closed, because it is not trying to survive being pasted into the
 // middle of somebody else's expression.
 func scanScriptBreakout(src []byte) Signal {
+	// Every byte of a run of closing brackets starts the same run over again, so
+	// where the run ends, and what follows it, are worked out once per run.
+	runEnd, lastSep := 0, -1
+	tail := breakoutTail{lastComment: -1}
+
 	for i := 0; i < len(src); i++ {
 		// The breakout: whatever ends what the page opened. A quote closes a
 		// string, a paren closes a call, a brace closes a block -- and a bare
@@ -1137,7 +1279,7 @@ func scanScriptBreakout(src []byte) Signal {
 				j++
 			}
 			if j < len(src) && isAlpha(src[j]) {
-				if k := callAt(src, j); k > 0 && scanBreakoutTail(src, k, 0) {
+				if k := tail.callAt(src, j); k > 0 && tail.balanced(src, k, 0) {
 					return SignalScriptBreakout
 				}
 			}
@@ -1149,65 +1291,121 @@ func scanScriptBreakout(src []byte) Signal {
 		// Separators are what a payload writes between closing the page's
 		// construct and starting its own: an operator to rejoin a string, or a
 		// terminator and closing brackets to finish a statement and a block.
-		sep := false
-		for j < len(src) && (isSpace(src[j]) || src[j] == '-' || src[j] == '+' ||
-			src[j] == ';' || src[j] == ',' || src[j] == '|' || src[j] == '&' ||
-			src[j] == ')' || src[j] == '}') {
-			if !isSpace(src[j]) {
-				sep = true
+		if j > runEnd {
+			runEnd = j
+			for runEnd < len(src) && isBreakoutSeparator(src[runEnd]) {
+				if !isSpace(src[runEnd]) {
+					lastSep = runEnd
+				}
+				runEnd++
 			}
-			j++
 		}
+		sep := lastSep >= j
+		j = runEnd
 		if !sep || j >= len(src) || !isAlpha(src[j]) {
 			continue
 		}
 		// The call: an identifier, possibly dotted, followed by '('.
-		k := callAt(src, j)
+		k := tail.callAt(src, j)
 		if k < 0 {
 			continue
 		}
 		// The tail that proves intent: a comment swallowing the remainder, or a
 		// quote re-balancing the string that was closed.
-		if scanBreakoutTail(src, k, c) {
+		if tail.balanced(src, k, c) {
 			return SignalScriptBreakout
 		}
 	}
 	return 0
 }
 
-// scanBreakoutTail reports whether what follows the injected call keeps the
-// surrounding script parseable -- a comment to the end of the line, or a
-// re-opened quote matching the one the payload closed.
+func isBreakoutSeparator(c byte) bool {
+	switch c {
+	case '-', '+', ';', ',', '|', '&', ')', '}':
+		return true
+	}
+	return isSpace(c)
+}
+
+// breakoutTail answers what follows an injected call, remembering enough that a
+// value full of calls is still read only once.
+type breakoutTail struct {
+	// callStart and callEnd are the last call looked at.
+	callStart, callEnd int
+	// lastComment is the offset of the last comment opener, or -1, once looked
+	// for.
+	lastComment    int
+	searched       bool
+	comment        int
+	single, double nextByte
+}
+
 // callAt returns the index of the '(' opening a call whose identifier starts at
 // j, or -1 when what follows is not a call.
-func callAt(src []byte, j int) int {
+func (t *breakoutTail) callAt(src []byte, j int) int {
+	if t.callStart == j && j > 0 {
+		return t.callEnd
+	}
 	k := j
 	for k < len(src) && (isNameByte(src[k]) || src[k] == '.') {
 		k++
 	}
 	if k == j || k >= len(src) || src[k] != '(' {
-		return -1
+		k = -1
 	}
+	t.callStart, t.callEnd = j, k
 	return k
 }
 
-func scanBreakoutTail(src []byte, i int, opened byte) bool {
-	for ; i < len(src); i++ {
-		if src[i] == '/' && i+1 < len(src) && (src[i+1] == '/' || src[i+1] == '*') {
-			return true
-		}
-		if opened != ')' && opened != 0 && opened != '}' && src[i] == opened {
-			// Re-balancing only counts when the payload put the string back
-			// the way it found it: an operator rejoins an expression
-			// (`"-alert(1)-"`), and an assignment or an opening bracket starts
-			// a fresh one (`; s='`, `x=("`, `function test(){"`). A quote that
-			// simply appears later is somebody quoting twice in a sentence.
-			switch src[i-1] {
-			case '-', '+', ',', '=', '(', '{':
-				return i > 0
+// balanced reports whether what follows the injected call at i keeps the
+// surrounding script parseable: a comment swallowing the rest, or a re-opened
+// quote matching the one the payload closed.
+func (t *breakoutTail) balanced(src []byte, i int, opened byte) bool {
+	if !t.searched {
+		t.searched = true
+		for k := len(src) - 2; k >= 0; k-- {
+			if opensComment(src, k) {
+				t.lastComment = k
+				break
 			}
-			return false
 		}
 	}
+	comment := i <= t.lastComment
+	if opened != '"' && opened != '\'' {
+		return comment
+	}
+
+	quote := len(src)
+	if opened == '"' {
+		quote = t.double.find(src, i, opened)
+	} else {
+		quote = t.single.find(src, i, opened)
+	}
+	if comment {
+		// The next comment, not merely some comment: a quote before it decides.
+		for t.comment < i || !opensComment(src, t.comment) {
+			t.comment = max(t.comment+1, i)
+		}
+		if t.comment < quote {
+			return true
+		}
+	}
+	if quote >= len(src) {
+		return false
+	}
+	// Re-balancing only counts when the payload put the string back the way it
+	// found it: an operator rejoins an expression (`"-alert(1)-"`), and an
+	// assignment or an opening bracket starts a fresh one (`; s='`, `x=("`,
+	// `function test(){"`). A quote that simply appears later is somebody
+	// quoting twice in a sentence.
+	switch src[quote-1] {
+	case '-', '+', ',', '=', '(', '{':
+		return true
+	}
 	return false
+}
+
+// opensComment reports whether a JavaScript comment starts at i.
+func opensComment(src []byte, i int) bool {
+	return i+1 < len(src) && src[i] == '/' && (src[i+1] == '/' || src[i+1] == '*')
 }

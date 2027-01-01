@@ -6,6 +6,14 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **Eight operators no longer take time in the square of a value's length.**
+  Tags, brackets, substitutions and interpolations that open and never close, and
+  long runs of blanks or NULs, were read again from every byte that could start
+  one; 64 KB of the worst case held a core for 3.8 seconds and now takes one
+  millisecond. Affected: the XSS, shell, LDAP, PHP and Java detectors and rules
+  1019, 3011 and 3012. What they find is unchanged.
+  `TestOperatorsTakeLinearTime` holds every core operator to it.
+
 - **A large body's working memory is released when its transaction closes.**
   Only the arena was trimmed on the way back to the pool; the transform stages,
   readings and decode buffers were kept, several megabytes for a 1 MB body, and

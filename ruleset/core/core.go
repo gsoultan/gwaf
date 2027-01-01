@@ -2991,6 +2991,12 @@ func scriptURI() rules.Operator {
 	return op.Func("script_uri", func(v []byte) bool {
 		for _, sc := range schemes {
 			for i := 0; i < len(v); i++ {
+				// A match that starts on a byte the browser drops also starts on
+				// the next byte it keeps, so only that one is tried. Starting on
+				// each byte of a long blank run reads the run once per byte.
+				if isIgnorable(v[i]) {
+					continue
+				}
 				after, ok := matchFoldSkipping(v, i, sc)
 				if !ok {
 					continue
@@ -3035,11 +3041,13 @@ func scriptURI() rules.Operator {
 // skipIgnorable advances past bytes a browser discards inside a URI: control
 // characters and space. "java\tscript:" and "java\nscript:" both execute.
 func skipIgnorable(v []byte, i int) int {
-	for i < len(v) && (v[i] <= 0x20 || v[i] == 0x7f) {
+	for i < len(v) && isIgnorable(v[i]) {
 		i++
 	}
 	return i
 }
+
+func isIgnorable(c byte) bool { return c <= 0x20 || c == 0x7f }
 
 // matchFoldSkipping matches needle against v starting at i, case-insensitively
 // and ignoring the control characters a browser strips. It returns the index
