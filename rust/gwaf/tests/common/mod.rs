@@ -21,13 +21,19 @@ pub struct Phase {
 }
 
 pub fn golden_lines() -> String {
-    let path = std::env::var("GWAF_GOLDEN")
-        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../target/golden.txt").into());
+    read("golden.txt", "gwaf-golden 1\n")
+}
+
+/// Reads a recording, which must start with `header`.
+pub fn read(name: &str, header: &str) -> String {
+    let dir = std::env::var("GWAF_GOLDEN")
+        .unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/../target").into());
+    let path = format!("{dir}/{name}");
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("{path}: {e}. Run `make rust-golden` to record it."));
     assert!(
-        text.starts_with("gwaf-golden 1\n"),
-        "{path} is not a version 1 golden file"
+        text.starts_with(header),
+        "{path} does not start with {header:?}"
     );
     text
 }

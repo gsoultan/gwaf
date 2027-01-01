@@ -734,8 +734,7 @@ fn fold_string_concat(src: &[u8], dst: &mut Vec<u8>) {
             continue;
         };
         push_unescaped(dst, literal.content);
-        loop {
-            let Some(&q) = src.get(next) else { break };
+        while let Some(&q) = src.get(next) {
             literal = scan_quoted(src, next, q);
             push_unescaped(dst, literal.content);
             match joined_literal_at(src, literal.end) {

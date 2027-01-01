@@ -3,16 +3,22 @@
 //! The gwaf engine in Rust.
 //!
 //! This is the first slice of the port: the fuel meter, the transforms, and the
-//! prefilter that decides which rules a value is worth evaluating against. It
-//! does not yet evaluate rules, so it cannot protect anything on its own; the
-//! Go library in the same repository is still the one to use.
+//! prefilter that decides which rules a value is worth evaluating against, the
+//! rule compiler, and the detectors. There is no transaction yet, so it cannot
+//! protect anything on its own; the Go library in the same repository is still
+//! the one to use.
 //!
-//! What is here is held to the Go engine's own answers by `tests/golden.rs`.
+//! What is here is held to the Go engine's own answers by the files in `tests/`.
 
 #![forbid(unsafe_code)]
+#![expect(
+    dead_code,
+    reason = "nothing drives the evaluator until there is a transaction"
+)]
 
 mod automaton;
 mod bits;
+pub mod detect;
 mod engine;
 mod fuel;
 pub mod op;

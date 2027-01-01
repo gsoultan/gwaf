@@ -289,6 +289,26 @@ impl Automaton {
         }
     }
 
+    /// Calls `f` with each literal found, as what it was added for and where it
+    /// ends, in order of where they end.
+    pub(crate) fn each(&self, input: &[u8], mut f: impl FnMut(u32, usize)) {
+        let mut code = ROOT;
+        for (i, &b) in input.iter().enumerate() {
+            let next = self.step(code, at(&self.classes, b as usize));
+            code = next & !HIT;
+            if next & HIT == 0 {
+                continue;
+            }
+            let mut state = self.number(code);
+            while let Some(s) = self.states.get(state as usize).filter(|_| state != ROOT) {
+                for &r in slice(&self.outputs, s.outputs) {
+                    f(r, i + 1);
+                }
+                state = s.next_hit;
+            }
+        }
+    }
+
     /// The bytes this automaton occupies.
     #[must_use]
     pub(crate) fn memory(&self) -> usize {

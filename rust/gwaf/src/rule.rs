@@ -109,6 +109,17 @@ pub struct EvalContext<'a> {
 }
 
 impl<'a> EvalContext<'a> {
+    /// A value of this kind with nothing else known, to test an operator with.
+    #[must_use]
+    pub fn new(target: TargetKind) -> Self {
+        Self {
+            target,
+            key: &[],
+            origins: &[],
+            values: Values::default(),
+        }
+    }
+
     /// The request method, when this phase can see it.
     #[must_use]
     pub fn method(&self) -> Option<&'a [u8]> {

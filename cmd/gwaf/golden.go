@@ -4,8 +4,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -18,6 +20,7 @@ import (
 func runGolden(args []string) error {
 	fs := flag.NewFlagSet("golden", flag.ExitOnError)
 	out := fs.String("o", "", "file to write (required)")
+	detectors := fs.String("detectors", "", "file to write what the detectors find to")
 	corpusPath := fs.String("corpus", "testdata/corpus/benign.jsonl", "JSON Lines file of benign requests")
 	evasionPath := fs.String("evasion", "testdata/evasion_encodings.json", "encoded attack paths")
 	mutations := fs.Int("mutations", 200000, "mutated values to add")
@@ -42,21 +45,28 @@ func runGolden(args []string) error {
 		return err
 	}
 
-	f, err := os.Create(*out)
-	if err != nil {
-		return fmt.Errorf("golden: %w", err)
-	}
 	sets := []golden.Set{
 		{Name: "benign", Values: golden.BenignValues(corpus)},
 		{Name: "evasion", Values: attacks},
 	}
-	err = golden.Write(f, waf.Ruleset(), sets, golden.Options{
-		Mutations: *mutations, Seed: *seed, FuelEvery: 16,
+	opts := golden.Options{Mutations: *mutations, Seed: *seed, FuelEvery: 16}
+	err = writeFile(*out, func(w io.Writer) error {
+		return golden.Write(w, waf.Ruleset(), sets, opts)
 	})
-	if cerr := f.Close(); err == nil {
-		err = cerr
+	if err != nil || *detectors == "" {
+		return err
 	}
-	return err
+	return writeFile(*detectors, func(w io.Writer) error {
+		return golden.WriteDetectors(w, sets, opts)
+	})
+}
+
+func writeFile(path string, write func(io.Writer) error) error {
+	f, err := os.Create(path)
+	if err != nil {
+		return fmt.Errorf("golden: %w", err)
+	}
+	return errors.Join(write(f), f.Close())
 }
 
 func loadEvasion(path string) ([][]byte, error) {

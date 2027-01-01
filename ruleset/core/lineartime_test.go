@@ -38,10 +38,15 @@ func TestOperatorsTakeLinearTime(t *testing.T) {
 			// A scheduler pause lands on one attempt, not on all of them.
 			var growth float64
 			for range 5 {
-				a := evalTime(r.Op, strings.Repeat(s, short/len(s)))
-				b := evalTime(r.Op, strings.Repeat(s, long/len(s)))
-				// Below this the clock and the cache decide, not the operator.
-				growth = float64(b) / float64(max(a, 20*time.Microsecond))
+				b := evalTime(r.Op, strings.Repeat(s, long/len(s)), 1)
+				// Eight thousand squared takes longer than this on any machine,
+				// and the clock on Windows moves half a millisecond at a time.
+				if b < 2*time.Millisecond {
+					growth = 0
+					break
+				}
+				a := evalTime(r.Op, strings.Repeat(s, short/len(s)), 32)
+				growth = float64(b) / float64(max(a, time.Microsecond))
 				if growth <= most {
 					break
 				}
@@ -54,13 +59,17 @@ func TestOperatorsTakeLinearTime(t *testing.T) {
 	}
 }
 
-func evalTime(op rules.Operator, value string) time.Duration {
+// evalTime is how long one evaluation takes, timed over runs of them together so
+// that a coarse clock can tell.
+func evalTime(op rules.Operator, value string, runs int) time.Duration {
 	v := []byte(value)
 	best := time.Hour
 	for range 5 {
 		start := time.Now()
-		op.Eval(&rules.EvalContext{}, v)
+		for range runs {
+			op.Eval(&rules.EvalContext{}, v)
+		}
 		best = min(best, time.Since(start))
 	}
-	return best
+	return best / time.Duration(runs)
 }
