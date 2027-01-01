@@ -51,6 +51,8 @@ type Config struct {
 
 	// InspectResponse runs the response phase over the body Fiber produced.
 	//
+	// A streamed body, and one larger than Limits.MaxBodySize, passes uninspected.
+	//
 	// Off by default. Fiber has the whole body in memory by the time a handler
 	// returns, so there is no buffering cost here — but response inspection is
 	// still a policy choice the embedder makes rather than one a firewall makes
@@ -110,36 +112,57 @@ func Middleware(waf *gwaf.WAF, cfg ...Config) fiber.Handler {
 		if d := tx.ProcessRequestBody(); d.Blocked() {
 			return decide(d)
 		}
-		if err := decide(tx.Decision()); err != nil {
-			return err
-		}
-
-		if err := ctx.Next(); err != nil {
-			return err
-		}
 		if !c.InspectResponse {
-			return nil
+			if err := decide(tx.Decision()); err != nil {
+				return err
+			}
+			return ctx.Next()
 		}
 
+		// A block response starts from what was there before the handler ran.
+		// The handler's own headers go with its body: its cookies and its
+		// Content-Encoding do not belong to a refusal.
 		resp := ctx.Response()
-		tx.SetResponseStatus(resp.StatusCode())
+		var before [][2]string
 		resp.Header.VisitAll(func(k, v []byte) {
-			tx.AddResponseHeader(string(k), string(v))
+			before = append(before, [2]string{string(k), string(v)})
 		})
-		if d := tx.ProcessResponseHeaders(); d.Blocked() {
-			resp.ResetBody()
-			return c.OnBlock(ctx, d)
+		if err := ctx.Next(); err != nil {
+			_ = decide(tx.Decision())
+			return err
 		}
-		if body := resp.Body(); len(body) > 0 {
-			if d := tx.WriteResponseBody(body); d.Blocked() {
-				resp.ResetBody()
-				return c.OnBlock(ctx, d)
+		d := inspectResponse(tx, resp, waf.Limits().MaxBodySize)
+		if d.Blocked() {
+			resp.Reset()
+			for _, h := range before {
+				resp.Header.Add(h[0], h[1])
 			}
 		}
-		if d := tx.ProcessResponseBody(); d.Blocked() {
-			resp.ResetBody()
-			return c.OnBlock(ctx, d)
-		}
-		return nil
+		return decide(d)
 	}
+}
+
+// inspectResponse runs the response phases. A body over limit is not inspected:
+// gwaf would report that it could not be, and refuse every large download. A
+// streamed one is not either, since reading it here would hold the stream until
+// it ends.
+func inspectResponse(tx *gwaf.Transaction, resp *fiber.Response, limit int) gwaf.Decision {
+	tx.SetResponseStatus(resp.StatusCode())
+	resp.Header.VisitAll(func(k, v []byte) {
+		tx.AddResponseHeader(string(k), string(v))
+	})
+	if d := tx.ProcessResponseHeaders(); d.Blocked() {
+		return d
+	}
+	if resp.IsBodyStream() {
+		return tx.Decision()
+	}
+	body := resp.Body()
+	if len(body) == 0 || len(body) > limit {
+		return tx.Decision()
+	}
+	if d := tx.WriteResponseBody(body); d.Blocked() {
+		return d
+	}
+	return tx.ProcessResponseBody()
 }

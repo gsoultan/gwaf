@@ -243,8 +243,9 @@ func TestResponseWriterInterfacesArePreserved(t *testing.T) {
 	})
 
 	t.Run("readerfrom", func(t *testing.T) {
+		// Only what is past the limit goes this way: the rest is inspected.
 		rec := &recordingWriter{ResponseWriter: httptest.NewRecorder()}
-		srv := middleware.HTTP(w, middleware.WithResponseInspection(1<<20))(
+		srv := middleware.HTTP(w, middleware.WithResponseInspection(4))(
 			http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
 				rf, ok := rw.(io.ReaderFrom)
 				if !ok {

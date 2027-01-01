@@ -6,6 +6,22 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **The `net/http` middleware inspects what it says it does.** With response
+  inspection on, a handler that used `io.Copy` or `http.ServeContent` was not
+  inspected at all, and when its headers had been blocked its body was still sent
+  after the block response. Headers that were flushed before the first write were
+  not inspected either.
+- **A blocked response is a whole response.** It kept the headers of the one it
+  replaced, so clients waited for a `Content-Length` that never came, and got its
+  cookies. It was also reported twice to `OnDecision`. And a 404 after a 103 Early
+  Hints no longer goes out as a 200.
+- **Response inspection no longer refuses large downloads.** Between the limit
+  given to the middleware and `MaxBodySize`, and in the Fiber adapter above
+  `MaxBodySize`, every response was blocked as one that could not be inspected.
+  The Fiber adapter also reports blocked responses to `OnDecision` now.
+- **`gwaf-proxy -response-inspection` inspects every response.** One without a
+  `Content-Length`, which is most generated pages, or with brotli went through
+  unread.
 - **Calibration measures body rules on every request.** They read arguments as
   well and were run only for requests with a body, so what was known of their
   false positives came from a part of the corpus.

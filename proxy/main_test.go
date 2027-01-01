@@ -6,36 +6,18 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
-
-	"github.com/gsoultan/gwaf"
-	"github.com/gsoultan/gwaf/middleware"
+	"time"
 )
 
-// buildHandler assembles the same handler run() builds, against a live upstream,
-// so the test exercises the real glue rather than a re-implementation of it.
+// buildHandler is the handler run() serves, against a live upstream.
 func buildHandler(t *testing.T, upstream string, o options) http.Handler {
 	t.Helper()
-	target, err := url.Parse(upstream)
+	o.upstream = upstream
+	h, err := newHandler(o, newLogger(false))
 	if err != nil {
-		t.Fatalf("parse upstream: %v", err)
-	}
-	wafOpts := []gwaf.Option{gwaf.WithBlockStatus(o.blockStatus)}
-	if o.detectOnly {
-		wafOpts = append(wafOpts, gwaf.WithMode(gwaf.DetectionOnly))
-	}
-	waf, err := gwaf.New(wafOpts...)
-	if err != nil {
-		t.Fatalf("gwaf.New: %v", err)
-	}
-	rp := newReverseProxy(target, o.upstreamTimeo, newLogger(false))
-	h := middleware.HTTP(waf,
-		middleware.WithBlockHandler(blockHandler(o, newLogger(false))),
-	)(rp)
-	if o.healthPath != "" {
-		h = withHealth(o.healthPath, h)
+		t.Fatalf("newHandler: %v", err)
 	}
 	return h
 }
@@ -156,4 +138,81 @@ func TestParseFlagsRejectsBadInput(t *testing.T) {
 	if _, err := parseFlags([]string{"-upstream", "http://x"}); err != nil {
 		t.Errorf("valid flags rejected: %v", err)
 	}
+}
+
+// TestInspectedResponses covers what a page generator sends: no Content-Length,
+// or a body gwaf cannot decompress because the client offered to take one. Neither was
+// inspected, although the flag says each response is.
+func TestInspectedResponses(t *testing.T) {
+	const leak = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA...\n"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/fine" {
+			w.(http.Flusher).Flush()
+			_, _ = io.WriteString(w, "a page")
+			return
+		}
+		if r.URL.Path == "/chunked" {
+			w.(http.Flusher).Flush()
+		}
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "br") {
+			w.Header().Set("Content-Encoding", "br")
+			_, _ = io.WriteString(w, "stands for the leak, compressed")
+			return
+		}
+		_, _ = io.WriteString(w, leak)
+	}))
+	defer upstream.Close()
+
+	o := options{blockStatus: http.StatusForbidden, inspectResp: 1 << 16}
+	front := httptest.NewServer(buildHandler(t, upstream.URL, o))
+	defer front.Close()
+
+	for path, want := range map[string]int{"/chunked": 403, "/sized": 403, "/fine": 200} {
+		req, _ := http.NewRequest(http.MethodGet, front.URL+path, nil)
+		req.Header.Set("Accept-Encoding", "gzip, br")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s: %v", path, err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != want || err != nil {
+			t.Errorf("%s: status = %d, error %v, want %d", path, resp.StatusCode, err, want)
+		}
+		if want == 200 && string(body) != "a page" {
+			t.Errorf("%s: body = %q", path, body)
+		}
+	}
+}
+
+// TestEventStreamIsNotHeld: an event has to arrive when it happens, inspected
+// or not.
+func TestEventStreamIsNotHeld(t *testing.T) {
+	seen := make(chan struct{})
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		_, _ = io.WriteString(w, "data: 1\n\n")
+		w.(http.Flusher).Flush()
+		select {
+		case <-seen:
+		case <-r.Context().Done():
+		}
+	}))
+	defer upstream.Close()
+
+	o := options{blockStatus: http.StatusForbidden, inspectResp: 1 << 16}
+	front := httptest.NewServer(buildHandler(t, upstream.URL, o))
+	defer front.Close()
+
+	client := &http.Client{Timeout: 10 * time.Second}
+	resp, err := client.Get(front.URL)
+	if err != nil {
+		t.Fatalf("request: %v", err)
+	}
+	defer resp.Body.Close()
+	event := make([]byte, 9)
+	if _, err := io.ReadFull(resp.Body, event); err != nil {
+		t.Fatalf("the first event did not arrive while the stream was open: %v", err)
+	}
+	close(seen)
 }

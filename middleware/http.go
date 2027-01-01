@@ -34,8 +34,10 @@ import (
 	"bufio"
 	"bytes"
 	"io"
+	"maps"
 	"net"
 	"net/http"
+	"strconv"
 
 	"github.com/gsoultan/gwaf"
 )
@@ -111,8 +113,8 @@ func OnUndeclaredRoute(fn func(*http.Request)) Option {
 //
 // Response *headers* are inspected regardless of size, before anything is
 // written, which is the only moment a leaking response can still be stopped.
-// Bodies larger than maxBytes stream through uninspected rather than being
-// buffered without bound — reported through OnDecision, not hidden.
+// Bodies larger than maxBytes or than Limits.MaxBodySize, and bodies the handler
+// flushes, stream through uninspected rather than being buffered without bound.
 func WithResponseInspection(maxBytes int) Option {
 	return func(c *config) {
 		c.inspectResp = true
@@ -146,6 +148,11 @@ func HTTP(waf *gwaf.WAF, opts ...Option) func(http.Handler) http.Handler {
 		}
 	}
 
+	// gwaf reports a longer body as one it could not inspect, and failing closed
+	// on that would refuse every download between the two limits.
+	if n := waf.Limits().MaxBodySize; n > 0 && cfg.maxRespBytes > n {
+		cfg.maxRespBytes = n
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			serve(waf, &cfg, next, w, r)
@@ -204,6 +211,7 @@ func serve(waf *gwaf.WAF, cfg *config, next http.Handler, w http.ResponseWriter,
 		tx:             tx,
 		cfg:            cfg,
 		req:            r,
+		before:         w.Header().Clone(),
 	}
 	next.ServeHTTP(rw, r)
 	rw.finish()
@@ -342,6 +350,10 @@ type responseWriter struct {
 	limit  int
 	status int
 
+	// before is what the headers were when the handler was given the
+	// response: what a block response starts from.
+	before http.Header
+
 	// blocked records that gwaf rejected the response. Once set, nothing more
 	// reaches the client.
 	blocked bool
@@ -351,6 +363,9 @@ type responseWriter struct {
 	// response exceeded the limit or because the handler took over the
 	// connection. From then on writes go straight through.
 	passthrough bool
+	// hijacked records that the handler took the connection, so there is no
+	// response left to finish.
+	hijacked bool
 }
 
 // Unwrap lets http.ResponseController find the underlying writer, which is the
@@ -359,6 +374,13 @@ func (w *responseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter 
 
 func (w *responseWriter) WriteHeader(status int) {
 	if w.wroteHeader || w.blocked {
+		return
+	}
+	if status >= 100 && status < 200 && status != http.StatusSwitchingProtocols {
+		// 103 Early Hints and its kind come before the response and are not
+		// it. Taking one for the response loses the real status, and a 404
+		// that followed a 103 went out as a 200.
+		w.ResponseWriter.WriteHeader(status)
 		return
 	}
 	w.wroteHeader = true
@@ -380,6 +402,12 @@ func (w *responseWriter) WriteHeader(status int) {
 
 	if w.passthrough {
 		w.ResponseWriter.WriteHeader(status)
+		return
+	}
+	// A body that says it is over the limit will not be inspected, so holding
+	// the start of it would only delay the client.
+	if n, err := strconv.Atoi(w.Header().Get("Content-Length")); err == nil && n > w.limit {
+		w.startPassthrough()
 	}
 }
 
@@ -388,10 +416,19 @@ func (w *responseWriter) WriteHeader(status int) {
 // Only possible because nothing has been written yet. A leak found after the
 // first byte is reported, not prevented — which is exactly why the header phase
 // runs before the write rather than after it.
+//
+// The headers the handler set go with the response they described. Its
+// Content-Length made the client wait for bytes that never came, and its
+// Set-Cookie and the header that leaked would have been sent all the same.
+//
+// The decision is reported once the handler has returned, like every other:
+// reporting it here as well counted every blocked response twice.
 func (w *responseWriter) block(d gwaf.Decision) {
 	w.blocked = true
 	w.buf.Reset()
-	report(w.cfg, w.req, d)
+	h := w.Header()
+	clear(h)
+	maps.Copy(h, w.before)
 	w.cfg.onBlock(w.ResponseWriter, w.req, d)
 }
 
@@ -423,10 +460,10 @@ func (w *responseWriter) Write(p []byte) (int, error) {
 // startPassthrough flushes what was buffered and stops buffering.
 //
 // Once this runs the response can no longer be stopped, so any body the caller
-// still wants inspected must be handed over first. Flush, Hijack, and ReadFrom
-// all reach here because each means the handler wants bytes on the wire now —
-// and honouring that is more important than inspecting them, since the
-// alternative is silently breaking streaming.
+// still wants inspected must be handed over first. Flush and Hijack reach here
+// because each means the handler wants bytes on the wire now — and honouring
+// that is more important than inspecting them, since the alternative is silently
+// breaking streaming.
 func (w *responseWriter) startPassthrough() {
 	if w.passthrough || w.blocked {
 		return
@@ -446,7 +483,7 @@ func (w *responseWriter) startPassthrough() {
 // This is the point of buffering at all: an option that buffered and inspected
 // nothing was pure cost, which is what this used to be.
 func (w *responseWriter) finish() {
-	if w.blocked {
+	if w.blocked || w.hijacked {
 		return
 	}
 
@@ -476,7 +513,13 @@ func (w *responseWriter) finish() {
 //
 // Flushing means the handler wants bytes on the wire now — server-sent events,
 // streaming JSON — so buffering is abandoned rather than silently defeating it.
+//
+// A flush before anything was written sends the headers, so they are inspected
+// first: otherwise they went out unseen.
 func (w *responseWriter) Flush() {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
 	w.startPassthrough()
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
@@ -492,7 +535,9 @@ func (w *responseWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	// The connection is leaving HTTP entirely; anything buffered must go out
 	// first or it is lost.
 	w.startPassthrough()
-	return h.Hijack()
+	conn, rw, err := h.Hijack()
+	w.hijacked = err == nil
+	return conn, rw, err
 }
 
 // Push implements http.Pusher.
@@ -505,12 +550,36 @@ func (w *responseWriter) Push(target string, opts *http.PushOptions) error {
 
 // ReadFrom implements io.ReaderFrom so sendfile is still reachable.
 //
-// Buffering is abandoned first: the point of ReadFrom is to avoid copying
-// through user space, and buffering would defeat it entirely.
+// io.Copy and http.ServeContent come this way, and they are how most handlers
+// send a file, so this is a write like any other: the headers are inspected, a
+// body within the limit is held, and a blocked response sends nothing. It used
+// to give up inspection altogether, and wrote the body of a response that had
+// already been blocked after the block response. What is past the limit is not
+// inspected, and for that the underlying ReadFrom avoids the copy.
 func (w *responseWriter) ReadFrom(src io.Reader) (int64, error) {
-	w.startPassthrough()
-	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
-		return rf.ReadFrom(src)
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
 	}
-	return io.Copy(w.ResponseWriter, src)
+	var held int64
+	if !w.passthrough && !w.blocked {
+		var err error
+		// One byte past the limit is what ends the holding.
+		held, err = io.Copy(writerOnly{w}, io.LimitReader(src, int64(w.limit-w.buf.Len())+1))
+		if err != nil || !w.passthrough {
+			return held, err
+		}
+	}
+	if w.blocked {
+		n, err := io.Copy(io.Discard, src)
+		return held + n, err
+	}
+	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		n, err := rf.ReadFrom(src)
+		return held + n, err
+	}
+	n, err := io.Copy(writerOnly{w.ResponseWriter}, src)
+	return held + n, err
 }
+
+// writerOnly hides ReadFrom from io.Copy, which would otherwise call it again.
+type writerOnly struct{ io.Writer }
