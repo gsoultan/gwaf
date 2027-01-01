@@ -27,6 +27,10 @@ struct Buffers {
     inflated: Vec<u8>,
     decoded: Vec<u8>,
     frame: Vec<u8>,
+    /// What multipart parts are separated by.
+    boundary: Vec<u8>,
+    /// What the text in a gRPC message is recorded under.
+    name: Vec<u8>,
 }
 
 impl BodyState {
@@ -41,7 +45,8 @@ impl BodyState {
     /// The bytes held for reuse.
     pub(crate) fn retained(&self) -> usize {
         let b = &self.buffers;
-        b.parser.retained() + b.inflated.capacity() + b.decoded.capacity() + b.frame.capacity()
+        let buffers = [&b.inflated, &b.decoded, &b.frame, &b.boundary, &b.name];
+        b.parser.retained() + buffers.iter().map(|b| b.capacity()).sum::<usize>()
     }
 
     /// Remembers a header whose value is at `span` if it says how to read the
@@ -121,10 +126,16 @@ impl<'a> BodyReader<'a> {
         let content = Content::of(content_type);
         // The boundary is copied out because the values are about to be recorded
         // where it is.
-        let declared = body::boundary(content_type).map(<[u8]>::to_vec);
-        let boundary = match &declared {
-            Some(boundary) => Some(boundary.as_slice()),
-            None => body::sniff_boundary(body),
+        buffers.boundary.clear();
+        let declared = body::boundary(content_type);
+        if let Some(boundary) = declared {
+            buffers.boundary.extend_from_slice(boundary);
+        }
+        let is_multipart = declared.is_some();
+        let boundary = if is_multipart {
+            Some(buffers.boundary.as_slice())
+        } else {
+            body::sniff_boundary(body)
         };
         if let Some(boundary) = boundary {
             if boundary.is_empty() {
@@ -134,7 +145,7 @@ impl<'a> BodyReader<'a> {
             }) {
                 return;
             }
-            if declared.is_some() {
+            if is_multipart {
                 self.record_body(body);
                 return;
             }
@@ -227,7 +238,12 @@ impl<'a> BodyReader<'a> {
     }
 
     fn unframed(&mut self, body: &[u8], buffers: &mut Buffers) {
-        let Buffers { parser, frame, .. } = buffers;
+        let Buffers {
+            parser,
+            frame,
+            name,
+            ..
+        } = buffers;
         if !body::is_grpc_framed(body) {
             if body::is_binary(body) {
                 self.text(parser, b"body", body);
@@ -241,7 +257,7 @@ impl<'a> BodyReader<'a> {
         let mut left = self.rec.limits.body;
         for (i, message) in body::frames(body).enumerate() {
             if !message.compressed {
-                self.message(parser, i, message.payload);
+                self.message(parser, name, i, message.payload);
                 continue;
             }
             let done = match left {
@@ -251,7 +267,7 @@ impl<'a> BodyReader<'a> {
             match done {
                 Ok(()) => {
                     left -= frame.len().min(left);
-                    self.message(parser, i, frame);
+                    self.message(parser, name, i, frame);
                 }
                 Err(e) => {
                     // One message that cannot be read settles the request, so
@@ -267,7 +283,7 @@ impl<'a> BodyReader<'a> {
 
     /// Reads one gRPC message: JSON or XML where it looks like that, protobuf
     /// where it is, and the text in it otherwise.
-    fn message(&mut self, parser: &mut Parser, index: usize, message: &[u8]) {
+    fn message(&mut self, parser: &mut Parser, name: &mut Vec<u8>, index: usize, message: &[u8]) {
         if body::sniff_json(message) {
             if self.json(parser, message) {
                 return;
@@ -282,9 +298,10 @@ impl<'a> BodyReader<'a> {
             rec.record_decoded(TargetKind::Args, path, value, inert);
         });
         if !parsed {
-            let mut name = b"body#".to_vec();
-            push_number(&mut name, index as u64);
-            self.text(parser, &name, message);
+            name.clear();
+            name.extend_from_slice(b"body#");
+            push_number(name, index as u64);
+            self.text(parser, name, message);
         }
     }
 

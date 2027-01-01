@@ -18,7 +18,7 @@ const MAX_BASE64_DEPTH: usize = 2;
 const MAX_JOIN_SCAN: usize = 64;
 
 /// How much of a name is quoted in a decision.
-const MAX_SHOWN: usize = 128;
+const MAX_SHOWN: usize = 512;
 
 /// Which fields of an operation a value is held to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,6 +174,14 @@ impl Recorder {
         Some((key, data))
     }
 
+    pub(crate) fn record_number(&mut self, kind: TargetKind, n: u64) {
+        let mut digits = std::mem::take(&mut self.decoded);
+        digits.clear();
+        body::push_number(&mut digits, n);
+        self.record(kind, b"", &digits, false);
+        self.decoded = digits;
+    }
+
     /// Records a value with the name it was sent under as a value of its own.
     pub(crate) fn record_named(
         &mut self,
@@ -219,7 +227,9 @@ impl Recorder {
                 continue;
             }
             let len = parts().map(|p| p.len as usize + 1).sum::<usize>() - 1;
-            if !self.fits(TargetKind::Args, b"", len) {
+            if len > self.limits.value_len {
+                let name = key.of(&self.buf).to_vec();
+                self.fits(TargetKind::Args, &name, len);
                 continue;
             }
             let from = self.buf.len();
