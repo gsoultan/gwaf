@@ -1302,15 +1302,6 @@ func isSpace(c byte) bool {
 	return false
 }
 
-func indexByte(b []byte, c byte) int {
-	for i := range b {
-		if b[i] == c {
-			return i
-		}
-	}
-	return -1
-}
-
 func hasPrefix(b []byte, s string) bool {
 	if len(b) < len(s) {
 		return false
