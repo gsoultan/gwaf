@@ -154,6 +154,11 @@ type Evaluator struct {
 	// rather than read from the request. See rules.EvalContext.Origins.
 	origins []string
 
+	// exceptions are the findings the embedder has scoped away, and path the
+	// request path they are scoped by.
+	exceptions rules.Exceptions
+	path       string
+
 	// readings holds the plausible interpretations of the value under
 	// evaluation. It owns reusable buffers, so enumerating alternatives costs
 	// no allocation after warm-up.
@@ -393,6 +398,14 @@ func (e *Evaluator) evalRule(
 	if !hit {
 		return true
 	}
+	// Asked here, before the rule acts. Dropping the match afterwards left
+	// evaluation stopped where the excepted rule had stopped it, and everything
+	// after that value unread.
+	if len(e.exceptions) > 0 {
+		if _, ok := e.exceptions.Suppresses(r.ID, r.DerivedFrom, e.path, v.Target, e.ctx.Key); ok {
+			return true
+		}
+	}
 
 	for _, action := range cr.Actions() {
 		outcome := action.Run(&e.ctx, m)
@@ -475,6 +488,15 @@ func matchedBytes(data []byte, m rules.Match) []byte {
 // first and operators are documented to handle empty.
 // SetOrigins records the hostnames the embedder declared as its own.
 func (e *Evaluator) SetOrigins(origins []string) { e.origins = origins }
+
+// SetExceptions supplies the findings to ignore and the path they are scoped by.
+//
+// An excepted match neither scores nor ends evaluation. A suppressed finding
+// that still added to the score would block the request one rule later, under
+// the name of a rule the operator did not except.
+func (e *Evaluator) SetExceptions(xs rules.Exceptions, path string) {
+	e.exceptions, e.path = xs, path
+}
 
 func (e *Evaluator) bindRequest(values []Value) {
 	e.ctx.Method = nil
