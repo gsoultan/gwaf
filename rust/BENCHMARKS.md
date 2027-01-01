@@ -111,3 +111,25 @@ is the part a language without a GC saves for certain. The binary is 115.5 MB.
 - Real hardware with 2 cores. This was a 4-core VM with the process pinned.
 - HTTP/3, WebSocket or gRPC traffic, or a Postgres database.
 - Behaviour over hours. Each run lasted 8 to 30 seconds.
+
+## R1: transforms and prefilter, Rust against Go
+
+2027-01-01, same kind of machine as above, 2 pinned cores (one is used). Both
+sides run every request-header group over the 10,153 distinct values of the
+benign corpus (747,094 bytes) with the core ruleset: apply the chain, scan for
+literals, collect candidate rules. Three runs each, alternated. Repeat with
+`make rust-bench`.
+
+| Engine | Time per value | Throughput | Allocations |
+|---|---|---|---|
+| Go | 2,041 to 2,043 ns | 36 MB/s | 0 |
+| Rust | 658 to 662 ns | 111 to 112 MB/s | 0 |
+
+Rust is 3.1 times as fast at this stage. A direct port was 1.7 times as fast
+(1,193 ns). Most of the rest came from scanning each distinct form of a value
+once instead of once per group, which the Go engine could also do, so the whole
+factor is not the language's.
+
+This covers the work R0 measured as 69% of a request (prefilter 39%, transforms
+30%). It is not a whole-request figure: rule evaluation, bodies and the semantic
+detectors are not ported yet.

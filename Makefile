@@ -37,7 +37,36 @@ CYCLONEDX_VERSION := v1.9.0
 ## remember. gwaf is security infrastructure (CLAUDE.md §4); a gate that omits
 ## the vulnerability scan is a gate that reports a clean run it did not perform.
 .PHONY: check
-check: fmt-check vet lint test race deps calibrate lint-rules vuln
+check: fmt-check vet lint test race deps calibrate lint-rules vuln rust
+
+## rust: everything CI runs over the Rust port in rust/.
+.PHONY: rust
+rust: rust-golden rust-deps
+	cd rust && cargo fmt --check
+	cd rust && cargo clippy --locked --all-targets -- -D warnings
+	cd rust && cargo test --locked --release
+
+## rust-golden: record the Go engine's answers for the Rust tests to match.
+##
+## The recording is never committed. A stored one would keep vouching for the
+## Go code it was made from after that code had changed.
+.PHONY: rust-golden
+rust-golden:
+	@mkdir -p rust/target
+	$(GO) run ./cmd/gwaf golden -o rust/target/golden.txt
+
+## rust-deps: fail if the Rust crate depends on anything.
+.PHONY: rust-deps
+rust-deps:
+	@out=$$(cd rust && cargo tree --locked -p gwaf -e all --prefix none --target all) || exit 1; \
+	if [ "$$(printf '%s\n' "$$out" | wc -l)" -ne 1 ]; then \
+		echo "the Rust gwaf crate must have no dependencies:"; echo "$$out"; exit 1; fi
+
+## rust-bench: the Rust and Go engines doing the same work on the same values.
+.PHONY: rust-bench
+rust-bench: rust-golden
+	$(GO) test ./internal/golden -run '^$$' -bench Stages -benchtime 3s
+	cd rust && cargo bench --bench stages
 
 ## fmt: format the tree.
 .PHONY: fmt

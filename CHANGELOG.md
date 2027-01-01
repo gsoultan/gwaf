@@ -6,6 +6,11 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **The Rust port has begun, in `rust/`.** It holds the fuel meter, the
+  transforms and the literal prefilter, and cannot evaluate a rule yet, so the
+  Go library remains the one to use. `gwaf golden` records what the Go engine
+  computes and `make rust` fails if the port computes anything else.
+
 - **A plain SVG no longer convicts as cross-site scripting.** The XSS detector
   priced an `<svg>` element as executing on its own, so a logo or icon made of
   nothing but shapes was blocked by rule 3010/3910; gateon's benign corpus had

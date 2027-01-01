@@ -25,3 +25,6 @@ dist/
 
 # attackgen generated corpora
 test/attackgen/*.jsonl
+
+# Rust build output, and the recorded answers the Rust tests read
+/rust/target/
