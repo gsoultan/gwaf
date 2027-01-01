@@ -13,11 +13,24 @@
 
 mod automaton;
 mod bits;
+mod engine;
 mod fuel;
+pub mod op;
 mod prefilter;
+mod readings;
+mod rule;
+mod ruleset;
 mod stages;
+#[doc(hidden)]
+pub mod testing;
+mod text;
 mod transform;
+mod types;
+mod values;
 
 pub use fuel::{Exhausted, FuelMeter, cost};
-pub use prefilter::{Candidates, Prefilter, PrefilterBuilder, Scratch, Transformed};
+pub use readings::Reading;
+pub use rule::{Action, CustomAction, EvalContext, Operator, Outcome, Resolver, Rule};
+pub use ruleset::{CompileError, Report, RuleError, RuleErrorKind, Ruleset, UnconditionalRule};
 pub use transform::Transform;
+pub use types::{Confidence, Namespace, Phase, RuleId, Severity, Span, Target, TargetKind};

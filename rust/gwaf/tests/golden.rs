@@ -16,7 +16,8 @@
 mod common;
 
 use common::{Phase, fnv1a, golden_lines, number, parse_phases, unhex};
-use gwaf::{FuelMeter, Scratch, Transform};
+use gwaf::testing::{Scratch, readings};
+use gwaf::{Exhausted, FuelMeter, Transform};
 
 /// What the Go engine said about one value.
 #[derive(Default)]
@@ -25,6 +26,7 @@ struct Recorded {
     limit: u64,
     value: Vec<u8>,
     transforms: Vec<String>,
+    readings: Vec<String>,
     groups: Vec<String>,
 }
 
@@ -58,6 +60,7 @@ fn matches_the_go_engine() {
                 });
             }
             "t" => current.as_mut().unwrap().transforms.push(line.into()),
+            "r" => current.as_mut().unwrap().readings.push(line.into()),
             "g" | "x" => {
                 exhausted += usize::from(kind == "x");
                 current.as_mut().unwrap().groups.push(line.into());
@@ -85,6 +88,7 @@ struct Port<'a> {
     scratch: Scratch,
     buf: Vec<u8>,
     changed: [usize; Transform::ALL.len()],
+    readings: [usize; 11],
     candidates: usize,
 }
 
@@ -95,6 +99,7 @@ impl<'a> Port<'a> {
             scratch: Scratch::default(),
             buf: Vec::new(),
             changed: [0; Transform::ALL.len()],
+            readings: [0; 11],
             candidates: 0,
         }
     }
@@ -119,15 +124,25 @@ impl<'a> Port<'a> {
         };
         assert_eq!(transforms, want.transforms, "{}", show());
 
+        let got: Vec<String> = readings(&want.value)
+            .into_iter()
+            .map(|(kind, b)| {
+                self.readings[kind.trailing_zeros() as usize] += 1;
+                format!("r {kind} {} {:x}", b.len(), fnv1a(&b))
+            })
+            .collect();
+        assert_eq!(got, want.readings, "{}", show());
+
         let mut groups = Vec::new();
         for phase in self.phases {
             // The recorder gives each phase its own budget.
             let mut meter = FuelMeter::new(want.limit);
             let mut next = phase.first_group;
-            let done = phase.prefilter.run(
+            let done: Result<(), Exhausted> = phase.prefilter.run(
                 &want.value,
                 &mut meter,
                 &mut self.scratch,
+                |_| true,
                 |i, out, candidates, meter| {
                     let ids: Vec<String> = candidates.iter().map(|r| r.to_string()).collect();
                     self.candidates += ids.len();
@@ -145,6 +160,7 @@ impl<'a> Port<'a> {
                         },
                     ));
                     next += 1;
+                    Ok(())
                 },
             );
             if done.is_err() {

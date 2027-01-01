@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
 
-use super::{any, any_pair, is_space};
+use crate::text::{any, any_pair, is_space};
 
 pub(super) fn lowercase(src: &[u8], dst: &mut Vec<u8>) -> bool {
     if !any(src, |c| c.is_ascii_uppercase()) {

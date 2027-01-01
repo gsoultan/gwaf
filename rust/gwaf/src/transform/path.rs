@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
 
-use super::{any, any_pair};
+use crate::text::{any, any_pair};
 
 const fn is_separator(c: u8) -> bool {
     matches!(c, b'/' | b'\\')

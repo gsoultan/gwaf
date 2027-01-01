@@ -1,6 +1,6 @@
 // Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
 
-use super::{any, unhex};
+use crate::text::{any, unhex};
 
 pub(super) fn url_decode(src: &[u8], dst: &mut Vec<u8>) -> bool {
     if !any(src, |c| matches!(c, b'%' | b'+')) {

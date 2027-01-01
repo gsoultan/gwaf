@@ -43,6 +43,11 @@ impl Stages {
         self.forms = 1;
     }
 
+    /// The bytes held for reuse.
+    pub(crate) fn retained(&self) -> usize {
+        self.depths.iter().map(|d| d.buf.capacity()).sum()
+    }
+
     /// Runs `chain` over `src`.
     ///
     /// `src` must be the same bytes on every call until [`reset`](Self::reset).

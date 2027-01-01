@@ -90,6 +90,13 @@ pub struct Scratch {
     forms: Vec<u32>,
 }
 
+impl Scratch {
+    /// The bytes held for reuse.
+    pub(crate) fn retained(&self) -> usize {
+        self.stages.retained() + self.results.capacity() * 8 + self.forms.capacity() * 4
+    }
+}
+
 /// The rules of one group that a value could match.
 #[derive(Debug, Clone, Copy)]
 pub struct Candidates<'a>(&'a [u64]);
@@ -108,18 +115,19 @@ impl<'a> Candidates<'a> {
 }
 
 impl Prefilter {
-    /// Visits each group with the transformed value and the rules it could match.
+    /// Visits each group that `wants` accepts, in order, with the transformed value and the rules it could match.
     ///
     /// Every group is charged for its scan even when an earlier one already did
     /// it. A limit then bounds the same requests it bounds in the Go engine, and
     /// what a rule costs does not depend on which other rules are loaded.
-    pub fn run(
+    pub fn run<E: From<Exhausted>>(
         &self,
         value: &[u8],
         meter: &mut FuelMeter,
         scratch: &mut Scratch,
-        mut visit: impl FnMut(usize, Transformed<'_>, Candidates<'_>, &FuelMeter),
-    ) -> Result<(), Exhausted> {
+        wants: impl Fn(usize) -> bool,
+        mut visit: impl FnMut(usize, Transformed<'_>, Candidates<'_>, &mut FuelMeter) -> Result<(), E>,
+    ) -> Result<(), E> {
         let Scratch {
             stages,
             results,
@@ -128,6 +136,9 @@ impl Prefilter {
         stages.reset();
         forms.clear();
         for (i, group) in self.groups.iter().enumerate() {
+            if !wants(i) {
+                continue;
+            }
             let (out, form) = stages.apply(value, &group.chain, meter)?;
             let mut found: &[u64] = &[];
             if group.has_literals {
@@ -135,7 +146,7 @@ impl Prefilter {
                 let result = self.scan_once(out.data, form, results, forms);
                 found = result.get(group.words.0..group.words.1).unwrap_or_default();
             }
-            visit(i, out, Candidates(found), meter);
+            visit(i, out, Candidates(found), meter)?;
         }
         Ok(())
     }
@@ -184,9 +195,16 @@ mod tests {
     fn run(p: &Prefilter, value: &[u8], scratch: &mut Scratch) -> Vec<Vec<u32>> {
         let mut got = Vec::new();
         let mut meter = FuelMeter::new(cost::DEFAULT_LIMIT);
-        let done = p.run(value, &mut meter, scratch, |_, _, c, _| {
-            got.push(c.iter().collect())
-        });
+        let done: Result<(), Exhausted> = p.run(
+            value,
+            &mut meter,
+            scratch,
+            |_| true,
+            |_, _, c, _| {
+                got.push(c.iter().collect());
+                Ok(())
+            },
+        );
         assert_eq!(done, Ok(()));
         got
     }
