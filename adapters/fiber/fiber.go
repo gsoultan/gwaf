@@ -98,9 +98,9 @@ func Middleware(waf *gwaf.WAF, cfg ...Config) fiber.Handler {
 		// takes strings; fasthttp's buffers are reused after the handler
 		// returns, so retaining a view into them would be a use-after-free the
 		// moment anything held a decision past the request.
-		req.Header.VisitAll(func(k, v []byte) {
+		for k, v := range req.Header.All() {
 			tx.AddRequestHeader(string(k), string(v))
-		})
+		}
 
 		if d := tx.ProcessRequestHeaders(); d.Blocked() {
 			return decide(d)
@@ -124,9 +124,9 @@ func Middleware(waf *gwaf.WAF, cfg ...Config) fiber.Handler {
 		// Content-Encoding do not belong to a refusal.
 		resp := ctx.Response()
 		var before [][2]string
-		resp.Header.VisitAll(func(k, v []byte) {
+		for k, v := range resp.Header.All() {
 			before = append(before, [2]string{string(k), string(v)})
-		})
+		}
 		if err := ctx.Next(); err != nil {
 			_ = decide(tx.Decision())
 			return err
@@ -148,9 +148,9 @@ func Middleware(waf *gwaf.WAF, cfg ...Config) fiber.Handler {
 // it ends.
 func inspectResponse(tx *gwaf.Transaction, resp *fiber.Response, limit int) gwaf.Decision {
 	tx.SetResponseStatus(resp.StatusCode())
-	resp.Header.VisitAll(func(k, v []byte) {
+	for k, v := range resp.Header.All() {
 		tx.AddResponseHeader(string(k), string(v))
-	})
+	}
 	if d := tx.ProcessResponseHeaders(); d.Blocked() {
 		return d
 	}

@@ -6,6 +6,10 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **The adapters no longer pin versions with known vulnerabilities.** Gin and
+  Echo took `golang.org/x/net` 0.60.0 (GO-2026-6860, 6866, 7051, 7052) and Fiber
+  took fasthttp 1.51.0 (GO-2026-4950) and compress 1.17.9 (GO-2026-5841, 6865).
+  The adapters do not call the affected code, but an application using one may.
 - **The `net/http` middleware inspects what it says it does.** With response
   inspection on, a handler that used `io.Copy` or `http.ServeContent` was not
   inspected at all, and when its headers had been blocked its body was still sent
