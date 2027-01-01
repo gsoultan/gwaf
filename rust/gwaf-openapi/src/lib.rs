@@ -32,7 +32,7 @@ mod yaml;
 
 use std::fmt;
 
-use gwaf::schema::{Operation, Schema, SchemaError};
+pub use gwaf::schema::Api;
 
 /// How many parts of a document are looked at before giving up. Real documents
 /// need a few thousand, but two references to a schema with two references
@@ -48,46 +48,6 @@ pub struct Options {
     pub strict: bool,
     /// Refuse a body where the document describes none.
     pub assume_no_body: bool,
-}
-
-/// What a document describes.
-#[derive(Debug, Clone, PartialEq, Default)]
-#[non_exhaustive]
-pub struct Api {
-    /// The routes, for changing or combining before they become a [`Schema`].
-    pub operations: Vec<Operation>,
-    /// How many parameters and fields have something to check.
-    pub fields: usize,
-    /// How many of those cannot hold an attack once they are valid, so that no
-    /// rule has to look at them.
-    pub inert: usize,
-    /// What could not be used, and why.
-    pub skipped: Vec<String>,
-}
-
-impl Api {
-    /// The schema of these routes.
-    pub fn schema(self) -> Result<Schema, SchemaError> {
-        Schema::new(self.operations)
-    }
-}
-
-impl fmt::Display for Api {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{} operations, {} fields ({} provably inert)",
-            self.operations.len(),
-            self.fields,
-            self.inert
-        )?;
-        if !self.skipped.is_empty() {
-            f.write_str("\nnot usable as a constraint:")?;
-        }
-        self.skipped
-            .iter()
-            .try_for_each(|reason| write!(f, "\n  {reason}"))
-    }
 }
 
 /// Why a document cannot be read.

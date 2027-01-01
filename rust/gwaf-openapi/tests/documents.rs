@@ -15,21 +15,9 @@ mod common;
 
 use std::fmt::Write as _;
 
-use common::read;
-use gwaf::schema::{Field, Format, Kind};
+use common::schemas::describe;
+use common::{read, unhex};
 use gwaf_openapi::{Error, Options, parse};
-
-fn hex(s: impl AsRef<[u8]>) -> String {
-    s.as_ref().iter().fold(String::new(), |mut out, b| {
-        write!(out, "{b:02x}").unwrap();
-        out
-    })
-}
-
-fn unhex(s: &str) -> Vec<u8> {
-    let digit = |i| u8::from_str_radix(&s[i..i + 2], 16).unwrap();
-    (0..s.len()).step_by(2).map(digit).collect()
-}
 
 fn record(document: &[u8], options: Options) -> String {
     let api = match parse(document, options) {
@@ -45,61 +33,13 @@ fn record(document: &[u8], options: Options) -> String {
         }
     };
     let mut out = String::new();
-    for op in &api.operations {
-        let (method, path) = (&op.method, hex(&op.path));
-        let (strict, no_body, optional) = (op.strict, op.no_body, op.optional_body);
-        writeln!(out, "o {method} {path} {strict} {no_body} {optional}").unwrap();
-        for (place, fields) in [("q", &op.query), ("b", &op.body)] {
-            for field in fields {
-                write_field(&mut out, place, field);
-            }
-        }
-    }
+    describe(&mut out, &api.operations);
     let (operations, fields, inert) = (api.operations.len(), api.fields, api.inert);
     writeln!(out, "r {operations} {fields} {inert}").unwrap();
     for reason in &api.skipped {
         writeln!(out, "s {reason}").unwrap();
     }
     out
-}
-
-fn write_field(out: &mut String, place: &str, f: &Field) {
-    let (kind, format) = match &f.kind {
-        Kind::Unknown => ("unknown", ""),
-        Kind::String(f) => ("string", format_name(*f)),
-        Kind::Integer => ("integer", ""),
-        Kind::Number => ("number", ""),
-        Kind::Boolean => ("boolean", ""),
-        Kind::Enum(_) => ("enum", ""),
-        Kind::Array => ("array", ""),
-        Kind::Object => ("object", ""),
-    };
-    let format = if format.is_empty() { "none" } else { format };
-    let (name, required, nullable, max) = (hex(&f.name), f.required, f.nullable, f.max_length);
-    write!(
-        out,
-        "{place} {name} {kind} {format} {required} {nullable} {max}"
-    )
-    .unwrap();
-    if let Kind::Enum(values) = &f.kind {
-        values
-            .iter()
-            .for_each(|v| write!(out, " {}", hex(v)).unwrap());
-    }
-    out.push('\n');
-}
-
-const fn format_name(f: Format) -> &'static str {
-    match f {
-        Format::Any => "none",
-        Format::Uuid => "uuid",
-        Format::DateTime => "date-time",
-        Format::Date => "date",
-        Format::Email => "email",
-        Format::Hex => "hex",
-        Format::Base64 => "base64",
-        Format::Ipv4 => "ipv4",
-    }
 }
 
 #[test]

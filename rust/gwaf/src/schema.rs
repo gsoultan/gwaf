@@ -5,6 +5,9 @@
 //! A value that had to be an integer and is one cannot hold an attack, so a
 //! schema also saves the work of looking for one.
 
+pub mod grpc;
+pub mod infer;
+
 use std::collections::HashMap;
 use std::fmt;
 
@@ -66,6 +69,21 @@ impl Format {
             "base64" | "byte" => Self::Base64,
             "ipv4" => Self::Ipv4,
             _ => return None,
+        })
+    }
+
+    /// What an `OpenAPI` document calls it, if it is anything in particular.
+    #[must_use]
+    pub const fn name(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Any => return None,
+            Self::Uuid => "uuid",
+            Self::DateTime => "date-time",
+            Self::Date => "date",
+            Self::Email => "email",
+            Self::Hex => "hex",
+            Self::Base64 => "base64",
+            Self::Ipv4 => "ipv4",
         })
     }
 
@@ -413,6 +431,46 @@ impl Schema {
 
     pub(crate) fn operation(&self, i: u32) -> Option<&Operation> {
         self.operations.get(i as usize)
+    }
+}
+
+/// What the description of an API says.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
+pub struct Api {
+    /// The routes, for changing or combining before they become a [`Schema`].
+    pub operations: Vec<Operation>,
+    /// How many parameters and fields have something to check.
+    pub fields: usize,
+    /// How many of those cannot hold an attack once they are valid, so that no
+    /// rule has to look at them.
+    pub inert: usize,
+    /// What could not be used, and why.
+    pub skipped: Vec<String>,
+}
+
+impl Api {
+    /// The schema of these routes.
+    pub fn schema(self) -> Result<Schema, SchemaError> {
+        Schema::new(self.operations)
+    }
+}
+
+impl fmt::Display for Api {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} operations, {} fields ({} provably inert)",
+            self.operations.len(),
+            self.fields,
+            self.inert
+        )?;
+        if !self.skipped.is_empty() {
+            f.write_str("\nnot usable as a constraint:")?;
+        }
+        self.skipped
+            .iter()
+            .try_for_each(|reason| write!(f, "\n  {reason}"))
     }
 }
 

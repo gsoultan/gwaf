@@ -23,6 +23,16 @@ semver, and the four extension interfaces are frozen hard.
 - **JSON documents are read whatever they escape.** `\/` and an emoji written as
   two `\u` escapes are correct JSON but not YAML, so a document with one in a
   description was refused altogether.
+- **A gRPC schema no longer refuses valid calls.** Refused were repeated numbers,
+  which are sent together as bytes, and with `Strict` also messages in a `bytes`
+  field, such as `google.protobuf.Any`, text that happens to read as a message,
+  and types the descriptor lacks. `AssumeNoBody` refused every call of a method
+  without arguments, since gRPC sends five bytes even then. Text and bytes are now
+  `KindUnknown`, as nothing was ever checked about them.
+- **A descriptor cannot fill memory.** Message types that hold many of the next
+  one were written out to the last field, ten million of them for seven levels of
+  ten. A method now gets at most 1,024 fields, and the report says what was left
+  out.
 - **The report says that header parameters are not checked.** They were counted
   among the constrained fields, and nothing has ever compared them.
 - **A regex rule with letters outside ASCII runs on what it matches.** The

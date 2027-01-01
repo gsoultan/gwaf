@@ -40,6 +40,7 @@ package grpc
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/gsoultan/gwaf/schema"
@@ -58,13 +59,13 @@ type Options struct {
 	// course, and rejecting those is an outage rather than a defence.
 	Strict bool
 
-	// AssumeNoBody marks methods whose request message has no fields as
-	// rejecting a body. An empty message is one byte on the wire, so a body
-	// arriving for one is not a client gwaf needs to accommodate.
+	// AssumeNoBody refuses fields in a request whose message has none, whether
+	// or not Strict is set. The body itself is accepted: gRPC sends the length
+	// of an empty message.
 	AssumeNoBody bool
 
 	// MaxDepth bounds how far nested message types are expanded into field
-	// paths. Zero means the default.
+	// paths. Zero means the default, and more than 16 counts as 16.
 	//
 	// Descriptors are routinely recursive — a Node with a list of Nodes — so
 	// expansion needs a ceiling that does not depend on the input.
@@ -72,6 +73,14 @@ type Options struct {
 }
 
 const defaultMaxDepth = 6
+
+// maxMaxDepth is how far down the wire parser reads.
+const maxMaxDepth = 16
+
+// maxFields bounds the field paths of one method. A message with ten fields of
+// a type with ten fields is a hundred paths, and each of them is compared with
+// the fields of every request.
+const maxFields = 1024
 
 // Report describes what a descriptor set contributed and what it could not.
 type Report struct {
@@ -134,8 +143,13 @@ func Compile(descriptorSet []byte, opts Options) ([]schema.Operation, Report, er
 	if opts.MaxDepth <= 0 {
 		opts.MaxDepth = defaultMaxDepth
 	}
+	opts.MaxDepth = min(opts.MaxDepth, maxMaxDepth)
 
-	c := &compiler{opts: opts, messages: map[string]*descriptorpb.DescriptorProto{}}
+	c := &compiler{
+		opts:     opts,
+		messages: map[string]*descriptorpb.DescriptorProto{},
+		reported: map[string]bool{},
+	}
 	for _, f := range fds.File {
 		c.indexMessages(f.GetPackage(), f.MessageType)
 	}
@@ -145,6 +159,10 @@ func Compile(descriptorSet []byte, opts Options) ([]schema.Operation, Report, er
 type compiler struct {
 	opts   Options
 	report Report
+	// reported holds what is in report.Skipped.
+	reported map[string]bool
+	// room is how many more fields the current method may have.
+	room int
 
 	// messages indexes every message type by its fully qualified name, so a
 	// field referring to ".pkg.Msg" can be expanded.
@@ -190,7 +208,7 @@ func (c *compiler) run(fds *descriptorpb.FileDescriptorSet) ([]schema.Operation,
 		}
 	}
 
-	sort.Slice(ops, func(i, j int) bool { return ops[i].Path < ops[j].Path })
+	sort.SliceStable(ops, func(i, j int) bool { return ops[i].Path < ops[j].Path })
 	return ops, c.report, nil
 }
 
@@ -214,89 +232,90 @@ func (c *compiler) method(service string, m *descriptorpb.MethodDescriptorProto)
 		return op
 	}
 
-	op.Body = c.fields(req, "", 0)
-	if len(op.Body) == 0 && c.opts.AssumeNoBody && len(req.Field) == 0 {
-		op.NoBody = true
+	depth := c.opts.MaxDepth
+	for {
+		// The outermost message is described whatever its size.
+		c.room = maxFields
+		if depth == 0 {
+			c.room = len(req.Field)
+		}
+		op.Body = c.fields(nil, req, "", depth)
+		if c.room >= 0 {
+			break
+		}
+		depth--
 	}
-
+	if depth < c.opts.MaxDepth {
+		c.skip(fmt.Sprintf("%s: too many fields below level %d of its messages", op.Path, depth+1))
+	}
 	c.report.Fields += len(op.Body)
 	for _, f := range op.Body {
 		if f.Inert() {
 			c.report.Inert++
 		}
 	}
+	if len(req.Field) == 0 && (c.opts.Strict || c.opts.AssumeNoBody) {
+		// Without any fields the body would count as not described. No field
+		// has the number zero, so this one describes that there are none.
+		op.Strict = true
+		op.Body = []schema.Field{{Name: "0"}}
+	}
 	return op
 }
 
-// fields flattens a message into field-number paths, matching what the wire
-// parser emits.
-func (c *compiler) fields(msg *descriptorpb.DescriptorProto, prefix string, depth int) []schema.Field {
-	if depth > c.opts.MaxDepth {
-		return nil
-	}
-
-	var out []schema.Field
+// fields appends the fields of msg and of the messages inside it, as paths of
+// field numbers, which is how the wire parser names them. It stops early when
+// there is no room for more.
+//
+// A repeated field is on the wire once for each element, all under the same
+// number, so one declaration covers them.
+func (c *compiler) fields(out []schema.Field, msg *descriptorpb.DescriptorProto, prefix string, depth int) []schema.Field {
 	for _, f := range msg.Field {
-		name := prefix
-		if name != "" {
-			name += "."
+		if c.room--; c.room < 0 {
+			return out
 		}
-		name += fmt.Sprint(f.GetNumber())
-
-		// A repeated field appears once per element on the wire, all under the
-		// same number, so one declaration covers them all.
-		switch f.GetType() {
-		case descriptorpb.FieldDescriptorProto_TYPE_MESSAGE,
-			descriptorpb.FieldDescriptorProto_TYPE_GROUP:
-			nested := c.messages[f.GetTypeName()]
-			if nested == nil {
-				c.skip(fmt.Sprintf("field %s: message type %q is not in the "+
-					"descriptor set", name, f.GetTypeName()))
-				continue
+		name := prefix + strconv.Itoa(int(f.GetNumber()))
+		kind := c.kind(name, f)
+		// proto3 has no required fields, and a proto2 one that is missing is
+		// for the service to refuse.
+		out = append(out, schema.Field{Name: name, Kind: kind})
+		if kind == schema.KindObject && depth > 0 {
+			out = c.fields(out, c.messages[f.GetTypeName()], name+".", depth-1)
+			if c.room < 0 {
+				return out
 			}
-			out = append(out, c.fields(nested, name, depth+1)...)
-
-			// The message itself is also emitted as a value by the wire parser,
-			// because a string and a nested message are indistinguishable on the
-			// wire. Declaring it as an object keeps a strict schema from calling
-			// that value undeclared.
-			out = append(out, schema.Field{Name: name, Kind: schema.KindObject})
-
-		default:
-			fl, ok := c.field(name, f)
-			if !ok {
-				continue
-			}
-			out = append(out, fl)
 		}
 	}
 	return out
 }
 
-// field maps one scalar protobuf field onto a schema field.
-//
-// This is where the value of the whole package is decided. An int32 or a bool
-// or a closed enum, once validated, provably cannot carry a payload — so the
-// engine skips rule evaluation for it entirely, soundly rather than
-// probabilistically.
-func (c *compiler) field(name string, f *descriptorpb.FieldDescriptorProto) (schema.Field, bool) {
-	out := schema.Field{
-		Name: name,
-		// proto3 has no required fields, and a proto2 "required" that a client
-		// omits is the origin's problem rather than an attack. Marking fields
-		// required here would reject partial updates a service accepts.
-		Required: false,
-	}
-
+// kind says what can be held against a field. Numbers are sent as such and
+// never reach a detector, so bytes where one was declared are what is refused.
+func (c *compiler) kind(name string, f *descriptorpb.FieldDescriptorProto) schema.Kind {
+	var kind schema.Kind
 	switch f.GetType() {
-	case descriptorpb.FieldDescriptorProto_TYPE_STRING:
-		out.Kind = schema.KindString
+	case descriptorpb.FieldDescriptorProto_TYPE_MESSAGE,
+		descriptorpb.FieldDescriptorProto_TYPE_GROUP:
+		if c.messages[f.GetTypeName()] == nil {
+			c.skip(fmt.Sprintf("field %s: message type %q is not in the "+
+				"descriptor set", name, f.GetTypeName()))
+			return schema.KindUnknown
+		}
+		return schema.KindObject
 
-	case descriptorpb.FieldDescriptorProto_TYPE_BYTES:
-		// Bytes are not inert. The declared type says nothing about the
-		// content: an upload, a serialized sub-document, and a base64 blob all
-		// arrive as bytes, and every one of them is inspected.
-		out.Kind = schema.KindString
+	case descriptorpb.FieldDescriptorProto_TYPE_STRING,
+		descriptorpb.FieldDescriptorProto_TYPE_BYTES:
+		// Nothing tells text from a message on the wire, so some of it is read
+		// as both, and bytes often are a message. A string would be a field
+		// that has nothing inside it.
+		return schema.KindUnknown
+
+	case descriptorpb.FieldDescriptorProto_TYPE_DOUBLE,
+		descriptorpb.FieldDescriptorProto_TYPE_FLOAT:
+		kind = schema.KindNumber
+
+	case descriptorpb.FieldDescriptorProto_TYPE_BOOL:
+		kind = schema.KindBoolean
 
 	case descriptorpb.FieldDescriptorProto_TYPE_INT32,
 		descriptorpb.FieldDescriptorProto_TYPE_INT64,
@@ -307,34 +326,24 @@ func (c *compiler) field(name string, f *descriptorpb.FieldDescriptorProto) (sch
 		descriptorpb.FieldDescriptorProto_TYPE_FIXED32,
 		descriptorpb.FieldDescriptorProto_TYPE_FIXED64,
 		descriptorpb.FieldDescriptorProto_TYPE_SFIXED32,
-		descriptorpb.FieldDescriptorProto_TYPE_SFIXED64:
-		out.Kind = schema.KindInteger
-
-	case descriptorpb.FieldDescriptorProto_TYPE_DOUBLE,
-		descriptorpb.FieldDescriptorProto_TYPE_FLOAT:
-		out.Kind = schema.KindNumber
-
-	case descriptorpb.FieldDescriptorProto_TYPE_BOOL:
-		out.Kind = schema.KindBoolean
-
-	case descriptorpb.FieldDescriptorProto_TYPE_ENUM:
-		// An enum is a closed set, which is the strongest constraint a schema
-		// can carry. The wire form is a varint, so it never reaches a detector
-		// in the first place — but declaring it keeps a strict schema honest.
-		out.Kind = schema.KindInteger
+		descriptorpb.FieldDescriptorProto_TYPE_SFIXED64,
+		descriptorpb.FieldDescriptorProto_TYPE_ENUM:
+		kind = schema.KindInteger
 
 	default:
-		c.skip(fmt.Sprintf("field %s: type %v has no gwaf equivalent", name, f.GetType()))
-		return schema.Field{}, false
+		c.skip(fmt.Sprintf("field %s: its type is not one of protobuf's", name))
+		return schema.KindUnknown
 	}
-	return out, true
+	if f.GetLabel() == descriptorpb.FieldDescriptorProto_LABEL_REPEATED {
+		c.skip("repeated numbers: sent together as bytes, so any bytes are accepted")
+		return schema.KindUnknown
+	}
+	return kind
 }
 
 func (c *compiler) skip(reason string) {
-	for _, s := range c.report.Skipped {
-		if s == reason {
-			return
-		}
+	if !c.reported[reason] {
+		c.reported[reason] = true
+		c.report.Skipped = append(c.report.Skipped, reason)
 	}
-	c.report.Skipped = append(c.report.Skipped, reason)
 }

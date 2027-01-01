@@ -159,8 +159,8 @@ func TestNestedMessagesFlattenToNumberPaths(t *testing.T) {
 			code = &op.Body[i]
 		}
 	}
-	if street == nil || street.Kind != schema.KindString {
-		t.Errorf("7.1 (Address.street) = %+v, want a string", street)
+	if street == nil || street.Kind != schema.KindUnknown {
+		t.Errorf("7.1 (Address.street) = %+v, want a field of any kind", street)
 	}
 	if code == nil || code.Kind != schema.KindInteger {
 		t.Errorf("7.3 (Address.country_code) = %+v, want an integer", code)
