@@ -17,7 +17,8 @@ graphify-out/
 # Compiled reference proxy. Build with `go build -o gwaf-proxy ./proxy`;
 # a stray binary from `go build ./...` was staged once and must not recur.
 /proxy/proxy
-gwaf-proxy
+/gwaf-proxy
+/proxy/gwaf-proxy
 dist/
 
 # Agent worktrees created by the Claude Code harness.
