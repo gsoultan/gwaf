@@ -13,6 +13,7 @@ use std::fmt;
 use crate::automaton::{Automaton, Builder};
 use crate::cost;
 use crate::rule::{EvalContext, Operator};
+use crate::text::is_word;
 use crate::types::Span;
 
 /// Declares a set of signals, each with its name and what it is worth.
@@ -310,10 +311,6 @@ fn from(src: &[u8], i: usize) -> &[u8] {
 #[inline]
 fn skip(src: &[u8], i: usize, mut f: impl FnMut(u8) -> bool) -> usize {
     i + from(src, i).iter().take_while(|&&c| f(c)).count()
-}
-
-const fn is_word(c: u8) -> bool {
-    c.is_ascii_alphanumeric() || c == b'_'
 }
 
 /// A word in lower case. One longer than any the detectors know is empty.

@@ -18,6 +18,7 @@
 
 mod automaton;
 mod bits;
+mod body;
 pub mod detect;
 mod engine;
 mod fuel;

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/gsoultan/gwaf/calibrate"
@@ -19,8 +20,7 @@ import (
 // against. See internal/golden for the format.
 func runGolden(args []string) error {
 	fs := flag.NewFlagSet("golden", flag.ExitOnError)
-	out := fs.String("o", "", "file to write (required)")
-	detectors := fs.String("detectors", "", "file to write what the detectors find to")
+	out := fs.String("o", "", "directory to write to (required)")
 	corpusPath := fs.String("corpus", "testdata/corpus/benign.jsonl", "JSON Lines file of benign requests")
 	evasionPath := fs.String("evasion", "testdata/evasion_encodings.json", "encoded attack paths")
 	mutations := fs.Int("mutations", 200000, "mutated values to add")
@@ -50,15 +50,25 @@ func runGolden(args []string) error {
 		{Name: "evasion", Values: attacks},
 	}
 	opts := golden.Options{Mutations: *mutations, Seed: *seed, FuelEvery: 16}
-	err = writeFile(*out, func(w io.Writer) error {
-		return golden.Write(w, waf.Ruleset(), sets, opts)
-	})
-	if err != nil || *detectors == "" {
-		return err
+	files := map[string]func(io.Writer) error{
+		"golden.txt": func(w io.Writer) error {
+			return golden.Write(w, waf.Ruleset(), sets, opts)
+		},
+		"detectors.txt": func(w io.Writer) error {
+			return golden.WriteDetectors(w, sets, opts)
+		},
+		"bodies.txt": func(w io.Writer) error {
+			return golden.WriteBodies(w, opts)
+		},
 	}
-	return writeFile(*detectors, func(w io.Writer) error {
-		return golden.WriteDetectors(w, sets, opts)
-	})
+	failed := make(chan error)
+	for name, write := range files {
+		go func() { failed <- writeFile(filepath.Join(*out, name), write) }()
+	}
+	for range files {
+		err = errors.Join(err, <-failed)
+	}
+	return err
 }
 
 func writeFile(path string, write func(io.Writer) error) error {

@@ -53,7 +53,7 @@ rust: rust-golden rust-deps
 .PHONY: rust-golden
 rust-golden:
 	@mkdir -p rust/target
-	$(GO) run ./cmd/gwaf golden -o rust/target/golden.txt -detectors rust/target/detectors.txt
+	$(GO) run ./cmd/gwaf golden -o rust/target
 
 ## rust-deps: fail if the Rust crate depends on anything.
 .PHONY: rust-deps

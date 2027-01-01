@@ -12,6 +12,8 @@ semver, and the four extension interfaces are frozen hard.
   decision said `no_match`. Nested gRPC text could use the memory up on purpose
   and hide an attack in the next frame. All of them now report
   `limit_exceeded`, so the fail mode decides.
+- **Text found in a binary body is named by where it was.** The offset was left
+  off, so every finding in one was called `body@`.
 - **Padding no longer buys a pass from a deployment that fails open.** An
   oversized or undecodable part ended the phase before any rule ran on the
   rest. The rest is now evaluated first.

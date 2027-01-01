@@ -33,6 +33,10 @@ pub(crate) const fn is_alpha(c: u8) -> bool {
     c.is_ascii_alphabetic()
 }
 
+pub(crate) const fn is_word(c: u8) -> bool {
+    c.is_ascii_alphanumeric() || c == b'_'
+}
+
 #[inline(always)]
 pub(crate) const fn unhex(c: u8) -> Option<u8> {
     match c {
