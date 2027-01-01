@@ -6,6 +6,14 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **A harmless mention no longer hides the attack after it.** Rules 4024, 4025
+  and 5015 looked at the first place a name occurs and stopped there, so
+  `(system) ... (system)('id')` passed. Rule 4016 gave up on a pattern longer
+  than 200 characters.
+- **Rule 13002 reads the response body.** It ran in that phase and read only the
+  headers, so a model's instructions could be disclosed in every answer.
+- **A cloud metadata address in another spelling is reported as the whole value.**
+  The place given was one in the rewritten address.
 - **Many URLs in one value no longer hold a core.** Rule 4014 looked for the end
   of the path again from each of them, so a 1 MB form took 2 seconds. The opt-in
   header injection rule did the same with runs of line breaks. Rule 1015 joined a
@@ -55,10 +63,11 @@ semver, and the four extension interfaces are frozen hard.
 - **Closing a transaction twice no longer pools it twice.** `Close` is documented
   as safe to repeat, and a second call let two requests share one transaction.
 
-- **The Rust port has begun, in `rust/`.** It holds the fuel meter, the
-  transforms and the literal prefilter, and cannot evaluate a rule yet, so the
-  Go library remains the one to use. `gwaf golden` records what the Go engine
-  computes and `make rust` fails if the port computes anything else.
+- **The Rust port in `rust/` decides whole requests with the core ruleset.** It
+  matches, scores and decides as this library does on the recorded requests, and
+  allocates nothing once warm. The schemas, SecLang and the integrations are
+  still to come, so the Go library remains the one to use. `gwaf golden` records
+  what the Go engine computes and `make rust` fails if the port differs.
 
 - **A plain SVG no longer convicts as cross-site scripting.** The XSS detector
   priced an `<svg>` element as executing on its own, so a logo or icon made of
