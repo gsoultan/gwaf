@@ -76,7 +76,7 @@ fn field(data: &[u8]) -> Option<(Field<'_>, &[u8])> {
     }
 }
 
-fn varint(data: &[u8]) -> Option<(u64, &[u8])> {
+pub(crate) fn varint(data: &[u8]) -> Option<(u64, &[u8])> {
     let mut v = 0;
     for (i, &c) in data.iter().take(10).enumerate() {
         v |= u64::from(c & 0x7f) << (7 * i);

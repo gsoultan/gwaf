@@ -20,7 +20,7 @@ use std::fmt;
 pub(crate) use binary::{decode_base64, decode_base64_text, is_base64, is_base64_body, is_binary};
 pub(crate) use binary::{is_dotnet_stream, serialized_stream_header};
 pub(crate) use content::{Content, Encoding, sniff_gzip, sniff_json, sniff_xml};
-pub(crate) use grpc::{frames, is_grpc_framed};
+pub(crate) use grpc::{frames, is_grpc_framed, varint};
 pub(crate) use inflate::{Error as InflateError, decompress};
 pub(crate) use multipart::{boundary, sniff_boundary};
 

@@ -15,7 +15,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/gsoultan/gwaf/schema"
+	"github.com/gsoultan/gwaf/internal/golden"
 	"github.com/gsoultan/gwaf/schema/openapi"
 	"gopkg.in/yaml.v3"
 )
@@ -61,23 +61,11 @@ func record(w *bufio.Writer, doc []byte, opts openapi.Options) {
 		return
 	}
 	for _, op := range ops {
-		fmt.Fprintf(w, "o %s %x %t %t %t\n", op.Method, op.Path, op.Strict, op.NoBody, op.OptionalBody)
-		fields(w, "q", op.Query)
-		fields(w, "b", op.Body)
+		golden.DescribeOperation(w, op)
 	}
 	fmt.Fprintf(w, "r %d %d %d\n", report.Operations, report.Fields, report.Inert)
 	for _, s := range report.Skipped {
 		fmt.Fprintf(w, "s %s\n", s)
-	}
-}
-
-func fields(w *bufio.Writer, place string, all []schema.Field) {
-	for _, f := range all {
-		fmt.Fprintf(w, "%s %x %s %s %t %t %d", place, f.Name, f.Kind, f.Format, f.Required, f.Nullable, f.MaxLength)
-		for _, v := range f.Enum {
-			fmt.Fprintf(w, " %x", v)
-		}
-		fmt.Fprintln(w)
 	}
 }
 

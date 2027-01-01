@@ -68,6 +68,9 @@ func runGolden(args []string) error {
 		"rulesets.txt": func(w io.Writer) error {
 			return golden.WriteRulesets(w, sets, opts)
 		},
+		"infer.txt": func(w io.Writer) error {
+			return golden.WriteInferred(w, opts)
+		},
 	}
 	if *only != "" {
 		maps.DeleteFunc(files, func(name string, _ func(io.Writer) error) bool { return name != *only })

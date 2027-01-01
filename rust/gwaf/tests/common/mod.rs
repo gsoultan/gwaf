@@ -12,6 +12,7 @@
 
 pub mod requests;
 pub mod rules;
+pub mod schemas;
 
 use gwaf::Transform;
 use gwaf::testing::{Prefilter, PrefilterBuilder};

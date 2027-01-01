@@ -8,9 +8,11 @@
 //! here names one rule, one path and one field, and says why.
 //!
 //! ```
-//! let waf = gwaf::Waf::builder()
-//!     .exceptions(gwaf::rulesets::profiles::wordpress())
-//!     .build()?;
+//! let mut waf = gwaf::Waf::builder();
+//! for exception in gwaf::rulesets::profiles::wordpress() {
+//!     waf = waf.exception(exception);
+//! }
+//! let waf = waf.build()?;
 //! # Ok::<(), gwaf::BuildError>(())
 //! ```
 //!
