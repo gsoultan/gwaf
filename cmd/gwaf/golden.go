@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,6 +25,7 @@ func runGolden(args []string) error {
 	corpusPath := fs.String("corpus", "testdata/corpus/benign.jsonl", "JSON Lines file of benign requests")
 	evasionPath := fs.String("evasion", "testdata/evasion_encodings.json", "encoded attack paths")
 	mutations := fs.Int("mutations", 200000, "mutated values to add")
+	only := fs.String("only", "", "write just this file")
 	seed := fs.Uint64("seed", 1, "seed for the mutated values")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -60,6 +62,15 @@ func runGolden(args []string) error {
 		"bodies.txt": func(w io.Writer) error {
 			return golden.WriteBodies(w, opts)
 		},
+		"decisions.txt": func(w io.Writer) error {
+			return golden.WriteDecisions(w, opts)
+		},
+	}
+	if *only != "" {
+		maps.DeleteFunc(files, func(name string, _ func(io.Writer) error) bool { return name != *only })
+		if len(files) == 0 {
+			return fmt.Errorf("golden: there is no file %q", *only)
+		}
 	}
 	failed := make(chan error)
 	for name, write := range files {

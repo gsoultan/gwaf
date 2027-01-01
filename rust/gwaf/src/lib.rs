@@ -7,14 +7,15 @@
 //! with a [`Decision`] at the end of each phase.
 //!
 //! ```
-//! use gwaf::{Action, Confidence, Phase, Rule, TargetKind, Waf, detect};
+//! use gwaf::detect::{Detector, sqli::Sqli};
+//! use gwaf::{Action, Confidence, Phase, Rule, TargetKind, Waf};
 //!
 //! let waf = Waf::builder()
 //!     .rules([Rule {
 //!         actions: vec![Action::Block],
 //!         confidence: Confidence::Certain,
 //!         msg: "SQL injection".into(),
-//!         ..Rule::new(1_000_001, Phase::RequestHeaders, TargetKind::Args, detect::sqli::Sqli)
+//!         ..Rule::new(1_000_001, Phase::RequestHeaders, TargetKind::Args, Sqli.operator())
 //!     }])
 //!     .build()?;
 //!

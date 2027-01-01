@@ -5,7 +5,6 @@
 use std::fmt;
 use std::sync::Arc;
 
-use crate::body::push_number;
 use crate::decision::{Decision, Finding, Reason, Verdict};
 use crate::engine::{Evaluator, Findings, Hit, Scope, points_of};
 use crate::fuel::FuelMeter;
@@ -227,9 +226,10 @@ impl Transaction {
         if origin.is_some() && !path.starts_with(b"/") {
             path = b"/";
         }
-        if let Some((_, span)) = rec.record(TargetKind::RequestPath, b"", path, false) {
-            self.path = span;
-        }
+        // Exceptions go by the path, so it is kept even when too long for a rule.
+        let recorded = rec.record(TargetKind::RequestPath, b"", path, false);
+        let span = recorded.map(|(_, span)| span);
+        self.path = span.or_else(|| rec.store(path)).unwrap_or_default();
         if let Some(schema) = self.waf.0.config.schema.as_deref() {
             rec.operation = schema.lookup(method, path);
             if rec.operation.is_none() && schema.is_closed() {
@@ -360,10 +360,8 @@ impl Transaction {
     /// Records the response status.
     pub fn set_response_status(&mut self, status: u16) {
         self.begin_response();
-        let mut digits = Vec::with_capacity(5);
-        push_number(&mut digits, status.into());
         let rec = &mut self.state.rec;
-        rec.record(TargetKind::ResponseStatus, b"", &digits, false);
+        rec.record_number(TargetKind::ResponseStatus, status.into());
     }
 
     /// Records a response header.
