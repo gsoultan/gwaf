@@ -280,7 +280,7 @@ pub enum TargetKind {
     ResponseHeaderNames,
     /// The response body.
     ResponseBody,
-    /// The values of a repeated argument joined with commas.
+    /// Every argument value run together, for attacks split between them.
     ArgsJoined,
     /// A value the embedder supplies.
     Resolved,

@@ -6,6 +6,10 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **A decision is final.** A limit met in a later phase replaced it, so with
+  `FailOpen` a request already blocked became an allowed one, and `OnDecision`
+  was told twice. A request that exceeds a limit now says which one.
+- **`DetectionOnly` no longer refuses a body sent to an operation without one.**
 - **An exception no longer switches off the rules after it.** A blocking rule
   ends evaluation where it matches, and an exception was applied afterwards, so
   an attack in any later field, header or rule was not looked at. Sending what
