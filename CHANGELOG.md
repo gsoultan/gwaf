@@ -6,6 +6,20 @@ semver, and the four extension interfaces are frozen hard.
 
 ## Unreleased
 
+- **A schema no longer refuses requests the API allows.** Query parameters were
+  compared as they were sent, so every date-time a browser encodes was refused,
+  and `user%5Fid` was not checked as `user_id` is. `MaxLength` counted bytes and
+  now counts characters, as OpenAPI does. `Strict` refused the values inside
+  objects and lists, and a required list or object was reported missing although
+  it was there. New: `Field.Nullable` and `Operation.OptionalBody`.
+- **The OpenAPI reader describes documents as they are meant.** Null in a nullable
+  field, unquoted numbers and dates in an `enum`, fields of more than one type,
+  read-only fields and optional bodies led to refused requests, and with `Strict`
+  so did API keys in the query, the alternatives of `oneOf` and parameters it
+  could not describe. `anyOf` of one type and null is now checked as that type.
+- **A small OpenAPI document cannot hang the reader.** Schemas that refer twice to
+  the next one doubled the work at each of 32 levels. It now fails with
+  `ErrTooComplex`.
 - **A regex rule with letters outside ASCII runs on what it matches.** The
   literals taken from `É` or `(?i)é` were lower-cased in a way the prefilter does
   not do, and U+FFFD was taken for text although it also matches a stray byte, so

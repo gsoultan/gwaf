@@ -339,7 +339,8 @@ impl Transaction {
         if operation.is_some_and(|op| op.no_body) && self.body_len > 0 {
             rec.violate(Violation::Body, b"");
         }
-        if let Some(missing) = rec.missing(schema) {
+        let is_optional = self.body_len == 0 && operation.is_some_and(|op| op.optional_body);
+        if let Some(missing) = rec.missing(schema).filter(|_| !is_optional) {
             rec.violate(Violation::Missing, missing.as_bytes());
         }
         if let Some(decision) = self.refuse_violation() {

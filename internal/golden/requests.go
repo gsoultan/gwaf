@@ -211,6 +211,19 @@ func testSchema() (*schema.Schema, error) {
 			{Name: "name", Kind: schema.KindString, Format: schema.FormatEmail},
 			{Name: "", Kind: schema.KindUnknown},
 		}},
+		schema.Operation{Method: "POST", Path: "/", Strict: true, OptionalBody: true, Query: []schema.Field{
+			{Name: "a", Kind: schema.KindObject},
+			{Name: "b", Kind: schema.KindInteger, Nullable: true},
+			{Name: "a.b.c", Kind: schema.KindInteger},
+		}, Body: []schema.Field{
+			{Name: "a", Kind: schema.KindObject, Required: true},
+			{Name: "b", Kind: schema.KindArray, Required: true},
+			{Name: "c", Kind: schema.KindUnknown, Required: true},
+			{Name: "id", Kind: schema.KindInteger, Nullable: true, Required: true},
+			{Name: "name", Kind: schema.KindString, MaxLength: 5},
+			{Name: "a.b", Kind: schema.KindObject},
+			{Name: "a.b.c", Kind: schema.KindString},
+		}},
 		schema.Operation{Path: "/api/{id}/items", Query: []schema.Field{
 			{Name: "a", Kind: schema.KindString, Format: schema.FormatUUID},
 			{Name: "b", Kind: schema.KindString, Format: schema.FormatDateTime},

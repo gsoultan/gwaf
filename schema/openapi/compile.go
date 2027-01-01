@@ -5,17 +5,22 @@ package openapi
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
 
 	"github.com/gsoultan/gwaf/schema"
+	"gopkg.in/yaml.v3"
 )
 
 // Errors a caller may want to distinguish.
 var (
 	// ErrNotOpenAPI reports input that is not an OpenAPI document at all.
 	ErrNotOpenAPI = errors.New("openapi: no openapi version field")
+
+	// ErrTooComplex is returned for a document whose references expand without end.
+	ErrTooComplex = errors.New("openapi: the references in the document expand to too much")
 
 	// ErrUnsupportedVersion reports Swagger 2.0 or a future major version.
 	ErrUnsupportedVersion = errors.New("openapi: unsupported version")
@@ -34,10 +39,21 @@ var (
 // document is still a denial of service against whoever runs it.
 const maxRefDepth = 32
 
+// maxWork bounds how many properties are looked at while references are
+// followed. Depth alone does not: two references to a schema that holds two
+// references double the work at every level, so a page of them would run for
+// years. Real documents need a few thousand.
+const maxWork = 1 << 20
+
 type compiler struct {
 	doc    *document
 	opts   Options
 	report Report
+	work   int
+
+	// unknownNames is set while an operation is compiled if it accepts
+	// parameters or properties whose names could not be found out.
+	unknownNames bool
 }
 
 func (c *compiler) run() ([]schema.Operation, Report, error) {
@@ -50,11 +66,17 @@ func (c *compiler) run() ([]schema.Operation, Report, error) {
 	var ops []schema.Operation
 	for _, path := range paths {
 		item := c.doc.Paths[path]
+		if item.Ref != "" {
+			c.skip(fmt.Sprintf("path %q is a $ref: its operations are not read", path))
+		}
 		for _, m := range item.byMethod() {
 			if m.op == nil {
 				continue
 			}
 			ops = append(ops, c.operation(path, m.method, item, m.op))
+			if c.work > maxWork {
+				return nil, c.report, ErrTooComplex
+			}
 		}
 	}
 
@@ -86,11 +108,13 @@ func (c *compiler) operation(path, method string, item pathItem, op *operation) 
 
 	// Path-level parameters apply to every method, and the method may override
 	// one by name; the operation's own list wins.
+	c.unknownNames = false
 	params := append(slices.Clone(item.Parameters), op.Parameters...)
 	seen := map[string]bool{}
 	for i := len(params) - 1; i >= 0; i-- {
 		p := c.resolveParameter(params[i], 0)
 		if p.Name == "" {
+			c.unknownNames = true
 			continue
 		}
 		key := p.In + "\x00" + p.Name
@@ -99,9 +123,10 @@ func (c *compiler) operation(path, method string, item pathItem, op *operation) 
 		}
 		seen[key] = true
 
-		f, ok := c.field(p)
-		if !ok {
-			continue
+		f := c.field(p)
+		if f.Kind == schema.KindObject && !strings.EqualFold(p.Style, "deepObject") {
+			// By default each property of the object is a parameter of its own.
+			c.unknownNames = true
 		}
 		switch strings.ToLower(p.In) {
 		case "query":
@@ -122,20 +147,34 @@ func (c *compiler) operation(path, method string, item pathItem, op *operation) 
 	// Restore document order after the reverse walk above.
 	slices.Reverse(out.Query)
 	slices.Reverse(out.Headers)
+	for _, name := range c.credentials() {
+		if schema.IndexFor(out.Query, name) < 0 {
+			out.Query = append(out.Query, schema.Field{Name: name})
+		}
+	}
+	if c.opts.Strict && c.unknownNames {
+		out.Query = append(out.Query, schema.Field{})
+	}
 
 	body := c.resolveBody(op.RequestBody, 0)
 	switch {
 	case body == nil:
-		if c.opts.AssumeNoBody {
-			out.NoBody = true
-		}
+		// A reference that leads nowhere still says there is a body.
+		out.NoBody = c.opts.AssumeNoBody && op.RequestBody == nil
 	default:
+		c.unknownNames = false
 		out.Body = c.bodyFields(body)
+		out.OptionalBody = !body.Required
+		if c.opts.Strict && c.unknownNames && len(out.Body) > 0 {
+			out.Body = append(out.Body, schema.Field{})
+		}
 	}
 
-	c.report.Fields += len(out.Query) + len(out.Headers) + len(out.Body)
 	for _, f := range [][]schema.Field{out.Query, out.Headers, out.Body} {
 		for _, x := range f {
+			if x.Kind != schema.KindUnknown {
+				c.report.Fields++
+			}
 			if x.Inert() {
 				c.report.Inert++
 			}
@@ -149,34 +188,37 @@ func (c *compiler) operation(path, method string, item pathItem, op *operation) 
 // Only JSON-ish media types are read: gwaf's body parser emits fields from JSON
 // and form encodings, so a constraint on anything else could never be checked.
 func (c *compiler) bodyFields(b *requestBody) []schema.Field {
-	var chosen *schemaObject
-	for _, ct := range []string{
-		"application/json", "application/x-www-form-urlencoded",
-		"application/vnd.api+json", "text/json",
-	} {
-		if mt, ok := b.Content[ct]; ok && mt.Schema != nil {
-			chosen = mt.Schema
-			break
-		}
+	contentTypes := make([]string, 0, len(b.Content))
+	for ct := range b.Content {
+		contentTypes = append(contentTypes, ct)
 	}
-	if chosen == nil {
-		for ct, mt := range b.Content {
-			if strings.HasSuffix(ct, "+json") && mt.Schema != nil {
-				chosen = mt.Schema
-				break
-			}
+	sort.Strings(contentTypes)
+
+	// A request may use any of the content types, so a constraint has to hold
+	// for all those whose fields gwaf sees.
+	var chosen *schemaObject
+	isOnlyFields := true
+	for _, ct := range contentTypes {
+		mt := b.Content[ct]
+		if !hasFields(ct) {
+			isOnlyFields = false
+			continue
 		}
+		if mt.Schema == nil {
+			continue
+		}
+		if chosen != nil && (chosen.Ref == "" || chosen.Ref != mt.Schema.Ref) {
+			c.skip("request bodies described differently for each content type: " +
+				"gwaf cannot tell which description a field belongs to")
+			return nil
+		}
+		chosen = mt.Schema
 	}
 	if chosen == nil {
 		if len(b.Content) > 0 {
-			types := make([]string, 0, len(b.Content))
-			for ct := range b.Content {
-				types = append(types, ct)
-			}
-			sort.Strings(types)
 			c.skip(fmt.Sprintf("request bodies of type %s: gwaf inspects JSON and "+
 				"form encodings as fields, so nothing else can be constrained",
-				strings.Join(types, ", ")))
+				strings.Join(contentTypes, ", ")))
 		}
 		return nil
 	}
@@ -198,6 +240,7 @@ func (c *compiler) bodyFields(b *requestBody) []schema.Field {
 	}
 	sort.Strings(names)
 
+	c.unknownNames = obj.hasMore() || !isOnlyFields
 	required := map[string]bool{}
 	for _, r := range obj.Required {
 		required[r] = true
@@ -206,22 +249,39 @@ func (c *compiler) bodyFields(b *requestBody) []schema.Field {
 	out := make([]schema.Field, 0, len(names))
 	for _, n := range names {
 		p := obj.Properties[n]
-		f, ok := c.fieldFromSchema(n, &p, required[n])
-		if !ok {
-			continue
-		}
-		out = append(out, f)
+		out = append(out, c.fieldFromSchema(n, &p, required[n] && isOnlyFields))
 	}
 	return out
 }
 
+// hasFields reports whether gwaf reads a body of this type as named fields.
+func hasFields(contentType string) bool {
+	ct, _, _ := strings.Cut(strings.ToLower(contentType), ";")
+	ct = strings.TrimSpace(ct)
+	return ct == "application/json" || ct == "text/json" || strings.HasSuffix(ct, "+json") ||
+		ct == "application/x-www-form-urlencoded" || ct == "multipart/form-data"
+}
+
+// credentials returns the query parameters that carry an API key. They are
+// declared apart from the parameters of the operations.
+func (c *compiler) credentials() []string {
+	var names []string
+	for _, s := range c.doc.Components.Security {
+		if s.Type == "apiKey" && s.In == "query" && s.Name != "" {
+			names = append(names, s.Name)
+		}
+	}
+	sort.Strings(names)
+	return slices.Compact(names)
+}
+
 // field compiles a parameter into a schema.Field.
-func (c *compiler) field(p parameter) (schema.Field, bool) {
+func (c *compiler) field(p parameter) schema.Field {
 	if p.Schema == nil {
 		if len(p.Content) > 0 {
 			c.skip(fmt.Sprintf("parameter %q uses `content`: only `schema` is compiled", p.Name))
 		}
-		return schema.Field{}, false
+		return schema.Field{Name: p.Name, Required: p.Required}
 	}
 	return c.fieldFromSchema(p.Name, p.Schema, p.Required)
 }
@@ -234,33 +294,39 @@ func (c *compiler) field(p parameter) (schema.Field, bool) {
 // then skips rule evaluation for it entirely, which is why the Report counts
 // inert fields separately — that count, not the field count, predicts how much
 // work disappears.
-func (c *compiler) fieldFromSchema(name string, s *schemaObject, required bool) (schema.Field, bool) {
+//
+// A field it can say nothing about is still returned, without a kind, so that
+// its name is known.
+func (c *compiler) fieldFromSchema(name string, s *schemaObject, required bool) schema.Field {
+	f := schema.Field{Name: name, Required: required}
 	s = c.resolveSchema(s, 0)
 	if s == nil {
-		return schema.Field{}, false
+		return f
 	}
 	s = c.flatten(s, 0)
 
-	f := schema.Field{Name: name, Required: required}
+	// The server fills in such a field, and a request may leave it out.
+	f.Required = required && !s.ReadOnly
+	f.Nullable = s.Nullable || s.Type.nullable()
 	if s.MaxLength != nil && *s.MaxLength > 0 {
 		f.MaxLength = *s.MaxLength
 	}
 
 	if len(s.Enum) > 0 {
-		f.Kind = schema.KindEnum
-		f.Enum = make([]string, 0, len(s.Enum))
-		for _, v := range s.Enum {
-			if v == nil {
-				continue
-			}
-			f.Enum = append(f.Enum, fmt.Sprint(v))
+		values, isNullable, ok := enumValues(s.Enum)
+		f.Nullable = f.Nullable || isNullable
+		if ok {
+			f.Kind, f.Enum = schema.KindEnum, values
+		} else {
+			c.skip("`enum` values that are lists or objects: gwaf compares single values")
 		}
-		if len(f.Enum) == 0 {
-			return schema.Field{}, false
-		}
-		return f, true
+		return f
 	}
 
+	if s.Type.several() {
+		c.skip("properties of more than one type: one field cannot express it")
+		return f
+	}
 	switch s.Type.primary() {
 	case "integer":
 		f.Kind = schema.KindInteger
@@ -279,10 +345,8 @@ func (c *compiler) fieldFromSchema(name string, s *schemaObject, required bool) 
 		// A property with no declared type constrains nothing. Common in real
 		// documents and worth reporting once rather than per field.
 		c.skip("properties with no declared `type`: nothing to constrain")
-		return schema.Field{}, false
 	default:
 		c.skip(fmt.Sprintf("type %q: not a JSON Schema type gwaf models", s.Type.primary()))
-		return schema.Field{}, false
 	}
 
 	// A `pattern` is a constraint gwaf could enforce and deliberately does not:
@@ -293,7 +357,40 @@ func (c *compiler) fieldFromSchema(name string, s *schemaObject, required bool) 
 		c.skip("`pattern` constraints: not compiled, since importing regexes " +
 			"from a document is a denial-of-service surface")
 	}
-	return f, true
+	return f
+}
+
+// enumValues returns the values as a request may write them. An unquoted 1.10
+// is a number, so a client may send 1.10 or 1.1.
+func enumValues(nodes []yaml.Node) (values []string, isNullable, ok bool) {
+	add := func(v string) {
+		if !slices.Contains(values, v) {
+			values = append(values, v)
+		}
+	}
+	for i := range nodes {
+		n := &nodes[i]
+		if n.Kind == yaml.AliasNode {
+			n = n.Alias
+		}
+		if n.Kind != yaml.ScalarNode {
+			return nil, isNullable, false
+		}
+		switch n.ShortTag() {
+		case "!!null":
+			isNullable = true
+			continue
+		case "!!int", "!!float", "!!bool":
+			var v any
+			add(n.Value)
+			if n.Decode(&v) == nil {
+				add(fmt.Sprint(v))
+			}
+		default:
+			add(n.Value)
+		}
+	}
+	return values, isNullable, len(values) > 0
 }
 
 // formatOf maps an OpenAPI format onto a gwaf format.
@@ -319,57 +416,79 @@ func formatOf(s string) schema.Format {
 	}
 }
 
-// flatten merges allOf, and takes the first branch of anyOf/oneOf.
+// flatten merges allOf, and drops what anyOf and oneOf say.
 //
 // allOf is a conjunction, so merging is exact. anyOf and oneOf are disjunctions
 // and cannot be represented by one field; taking a branch would *narrow* the
 // schema and reject valid traffic, so the type is dropped instead and the field
-// carries only what every branch agrees on. Wrong in the safe direction.
+// carries only what every branch agrees on. Wrong in the safe direction. The
+// exception is a choice between one schema and null, which is how a nullable
+// field is usually written since 3.1.
 func (c *compiler) flatten(s *schemaObject, depth int) *schemaObject {
-	if depth > maxRefDepth {
+	c.work += 1 + len(s.Properties) + len(s.Required)
+	if depth > maxRefDepth || c.work > maxWork {
 		return s
 	}
-	if len(s.AllOf) > 0 {
-		merged := *s
-		for i := range s.AllOf {
-			part := c.flatten(c.resolveSchema(&s.AllOf[i], depth+1), depth+1)
-			if part == nil {
-				continue
-			}
-			if merged.Type.primary() == "" {
-				merged.Type = part.Type
-			}
-			if merged.Format == "" {
-				merged.Format = part.Format
-			}
-			if len(merged.Enum) == 0 {
-				merged.Enum = part.Enum
-			}
-			if merged.MaxLength == nil {
-				merged.MaxLength = part.MaxLength
-			}
-			if merged.Properties == nil {
-				merged.Properties = map[string]schemaObject{}
-			}
-			for k, v := range part.Properties {
-				if _, ok := merged.Properties[k]; !ok {
-					merged.Properties[k] = v
-				}
-			}
-			merged.Required = append(merged.Required, part.Required...)
+	parts, isNullable := s.AllOf, false
+	choices := slices.Concat(s.AnyOf, s.OneOf)
+	if len(choices) > 0 {
+		one := slices.DeleteFunc(choices, func(s schemaObject) bool {
+			return s.Ref == "" && len(s.Type.values) == 1 && s.Type.nullable()
+		})
+		if len(one) == 1 && len(one) < len(s.AnyOf)+len(s.OneOf) {
+			parts, isNullable = slices.Concat(parts, one), true
+			choices = nil
 		}
-		merged.AllOf = nil
-		return &merged
 	}
-	if len(s.AnyOf) > 0 || len(s.OneOf) > 0 {
+	if len(parts) == 0 && len(choices) == 0 {
+		return s
+	}
+
+	merged := *s
+	merged.AllOf, merged.AnyOf, merged.OneOf = nil, nil, nil
+	merged.Nullable = s.Nullable || isNullable
+	merged.Properties = maps.Clone(s.Properties)
+	merged.Required = slices.Clone(s.Required)
+	if merged.Properties == nil {
+		merged.Properties = map[string]schemaObject{}
+	}
+	for i := range parts {
+		part := c.resolveSchema(&parts[i], depth+1)
+		if part == nil {
+			merged.incomplete = true
+			continue
+		}
+		part = c.flatten(part, depth+1)
+		if merged.Type.primary() == "" {
+			merged.Type = part.Type
+		}
+		if merged.Format == "" {
+			merged.Format = part.Format
+		}
+		if len(merged.Enum) == 0 {
+			merged.Enum = part.Enum
+		}
+		if merged.MaxLength == nil {
+			merged.MaxLength = part.MaxLength
+		}
+		for k, v := range part.Properties {
+			if _, ok := merged.Properties[k]; !ok {
+				merged.Properties[k] = v
+			}
+		}
+		c.work += len(part.Properties) + len(part.Required)
+		merged.Required = append(merged.Required, part.Required...)
+		merged.Nullable = merged.Nullable || part.Nullable || part.Type.nullable()
+		merged.ReadOnly = merged.ReadOnly || part.ReadOnly
+		merged.incomplete = merged.incomplete || part.hasMore()
+	}
+	if len(choices) > 0 {
 		c.skip("anyOf/oneOf: a disjunction cannot narrow to one field type, " +
 			"so the constraint is dropped rather than guessed")
-		relaxed := *s
-		relaxed.AnyOf, relaxed.OneOf = nil, nil
-		relaxed.Type = typeField{}
-		return &relaxed
+		merged.Type = typeField{}
+		merged.incomplete = true
 	}
-	return s
+	return &merged
 }
 
 // resolveSchema follows a local $ref into components/schemas.
@@ -391,6 +510,10 @@ func (c *compiler) resolveSchema(s *schemaObject, depth int) *schemaObject {
 		c.skip(fmt.Sprintf("$ref %q: not present in components/schemas", s.Ref))
 		return nil
 	}
+	// The specification ignores what stands beside a $ref in 3.0, and people
+	// write it all the same.
+	next.Nullable = next.Nullable || s.Nullable
+	next.ReadOnly = next.ReadOnly || s.ReadOnly
 	return c.resolveSchema(&next, depth+1)
 }
 

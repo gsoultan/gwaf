@@ -2,7 +2,10 @@
 
 package schema
 
-import "strings"
+import (
+	"strings"
+	"unicode/utf8"
+)
 
 // Violation describes why a value failed validation.
 type Violation uint8
@@ -56,7 +59,11 @@ func (v Violation) String() string {
 // never be treated as constrained, because Inert would then claim a value is
 // provably safe on the strength of an assertion nobody made.
 func Validate(f Field, value []byte) Violation {
-	if f.MaxLength > 0 && len(value) > f.MaxLength {
+	if f.Nullable && string(value) == "null" {
+		return ViolationNone
+	}
+	// Counting is left for values long enough in bytes to need it.
+	if f.MaxLength > 0 && len(value) > f.MaxLength && utf8.RuneCount(value) > f.MaxLength {
 		return ViolationLength
 	}
 

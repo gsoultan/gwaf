@@ -5,12 +5,14 @@ package gwaf
 import (
 	"bytes"
 	"fmt"
+	"strings"
 
 	"github.com/gsoultan/gwaf/internal/body"
 	"github.com/gsoultan/gwaf/internal/budget"
 	"github.com/gsoultan/gwaf/internal/engine"
 	"github.com/gsoultan/gwaf/internal/memz"
 	"github.com/gsoultan/gwaf/rules"
+	"github.com/gsoultan/gwaf/rules/transform"
 	"github.com/gsoultan/gwaf/schema"
 	"github.com/gsoultan/gwaf/types"
 )
@@ -835,18 +837,31 @@ func (tx *Transaction) checkSchema(name, value string) bool {
 		return false
 	}
 
+	// The query is recorded as it was sent, and the schema describes what the
+	// application reads. Otherwise every date-time a browser encodes would be
+	// refused, and "user%5Fid" would not be checked as "user_id" is.
+	if isEncoded(name) {
+		tx.decodeBuf, _ = transform.URLDecode.Apply(tx.decodeBuf[:0], []byte(name))
+		name = string(tx.decodeBuf)
+	}
 	f, ok := schema.FieldFor(tx.op.Query, name)
 	if !ok {
 		// An undeclared parameter under a strict operation is either a client
 		// bug or an attacker probing, and neither should reach the origin.
-		if tx.op.Strict && tx.violation == schema.ViolationNone {
+		if tx.op.Strict && tx.violation == schema.ViolationNone &&
+			!schema.Within(tx.op.Query, name) {
 			tx.violation = schema.ViolationUndeclared
 			tx.violatedAt = name
 		}
 		return false
 	}
 
-	if v := schema.Validate(f, []byte(value)); v != schema.ViolationNone {
+	v := schema.Validate(f, []byte(value))
+	if v != schema.ViolationNone && isEncoded(value) {
+		tx.decodeBuf, _ = transform.URLDecode.Apply(tx.decodeBuf[:0], []byte(value))
+		v = schema.Validate(f, tx.decodeBuf)
+	}
+	if v != schema.ViolationNone {
 		if tx.violation == schema.ViolationNone {
 			tx.violation = v
 			tx.violatedAt = name
@@ -857,6 +872,9 @@ func (tx *Transaction) checkSchema(name, value string) bool {
 	}
 	return f.Inert()
 }
+
+// isEncoded reports whether decoding could change part of a query.
+func isEncoded(s string) bool { return strings.ContainsAny(s, "%+") }
 
 // SetRequestBody records the request body.
 //
@@ -1324,7 +1342,8 @@ func (tx *Transaction) checkBodySchema(name, value []byte) bool {
 	// string(bytes) without a copy when the result does not escape.
 	f, ok := schema.FieldFor(tx.op.Body, string(name))
 	if !ok {
-		if tx.op.Strict && tx.violation == schema.ViolationNone {
+		if tx.op.Strict && tx.violation == schema.ViolationNone &&
+			!schema.Within(tx.op.Body, string(name)) {
 			tx.violation = schema.ViolationUndeclared
 			tx.violatedAt = string(name)
 		}
@@ -1666,7 +1685,8 @@ func (tx *Transaction) ProcessRequestBody() Decision {
 	// is only knowable at the end. Doing this here rather than per field is
 	// also what keeps it free for the common case: one pass over a small
 	// declaration, and only when the route declares a required field at all.
-	if tx.op != nil && tx.violation == schema.ViolationNone {
+	if tx.op != nil && tx.violation == schema.ViolationNone &&
+		(tx.bodyLen > 0 || !tx.op.OptionalBody) {
 		if missing := schema.MissingRequired(tx.op.Body, tx.bodySeen); missing != "" {
 			tx.violation = schema.ViolationMissing
 			tx.violatedAt = missing

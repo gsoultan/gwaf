@@ -91,9 +91,13 @@ pub struct Field {
     pub name: String,
     /// What it holds.
     pub kind: Kind,
-    /// Whether a request without it is refused. Only for fields of a body.
+    /// Whether a request without it is refused. Only for fields of a body, and
+    /// not for one that may hold other fields: those arrive as the fields inside
+    /// them, and an empty one looks like a missing one.
     pub required: bool,
-    /// The most bytes it may have, or zero for any number.
+    /// Whether `null` is accepted, whatever else the field holds.
+    pub nullable: bool,
+    /// The most characters it may have, or zero for any number.
     pub max_length: usize,
     /// The least a number may be.
     pub min: Option<f64>,
@@ -131,7 +135,14 @@ impl Field {
     /// How `value` breaks this field's rules, if it does.
     #[must_use]
     pub fn check(&self, value: &[u8]) -> Option<Violation> {
-        if self.max_length > 0 && value.len() > self.max_length {
+        if self.nullable && value == b"null" {
+            return None;
+        }
+        // Counting is left for values long enough in bytes to need it.
+        if self.max_length > 0
+            && value.len() > self.max_length
+            && characters(value) > self.max_length
+        {
             return Some(Violation::Length);
         }
         let (valid, otherwise) = match &self.kind {
@@ -155,6 +166,15 @@ impl Field {
         }
         let numeric = matches!(self.kind, Kind::Integer | Kind::Number);
         (numeric && !self.in_range(value)).then_some(Violation::Range)
+    }
+
+    /// Whether a request can be refused for leaving this field out.
+    pub(crate) const fn is_due(&self) -> bool {
+        self.required && !self.may_hold_fields()
+    }
+
+    const fn may_hold_fields(&self) -> bool {
+        matches!(self.kind, Kind::Unknown | Kind::Array | Kind::Object)
     }
 
     fn in_range(&self, value: &[u8]) -> bool {
@@ -225,6 +245,8 @@ pub struct Operation {
     pub strict: bool,
     /// Whether a body is refused.
     pub no_body: bool,
+    /// Whether the body may be left out even if it has required fields.
+    pub optional_body: bool,
 }
 
 impl Operation {
@@ -263,6 +285,27 @@ pub(crate) fn find(fields: &[Field], name: &[u8]) -> Option<usize> {
         .iter()
         .position(|f| f.name.as_bytes() == name)
         .or_else(|| fields.iter().rposition(|f| f.name.is_empty()))
+}
+
+/// Whether `name` is a value inside a field whose contents the schema does not
+/// describe: `address.city` where `address` is an object and nothing is listed
+/// under it.
+pub(crate) fn is_within(fields: &[Field], name: &[u8]) -> bool {
+    let holder = fields
+        .iter()
+        .filter(|f| contains(&f.name, name))
+        .max_by_key(|f| f.name.len());
+    holder.is_some_and(|h| {
+        h.may_hold_fields() && !fields.iter().any(|f| contains(&h.name, f.name.as_bytes()))
+    })
+}
+
+/// Whether `inner` is the path of a value inside `outer`.
+fn contains(outer: &str, inner: &[u8]) -> bool {
+    !outer.is_empty()
+        && inner
+            .strip_prefix(outer.as_bytes())
+            .is_some_and(|rest| matches!(rest, [b'.' | b'[', ..]))
 }
 
 /// The routes of an API.
@@ -371,6 +414,13 @@ impl Schema {
     pub(crate) fn operation(&self, i: u32) -> Option<&Operation> {
         self.operations.get(i as usize)
     }
+}
+
+/// How many characters `v` has, a byte that is not UTF-8 counting as one.
+fn characters(v: &[u8]) -> usize {
+    v.utf8_chunks()
+        .map(|c| c.valid().chars().count() + c.invalid().len())
+        .sum()
 }
 
 fn is_digits(v: &[u8]) -> bool {

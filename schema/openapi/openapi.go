@@ -39,6 +39,7 @@ package openapi
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/gsoultan/gwaf/schema"
@@ -152,6 +153,12 @@ type components struct {
 	Schemas    map[string]schemaObject `yaml:"schemas"`
 	Parameters map[string]parameter    `yaml:"parameters"`
 	Bodies     map[string]requestBody  `yaml:"requestBodies"`
+
+	Security map[string]struct {
+		Type string `yaml:"type"`
+		In   string `yaml:"in"`
+		Name string `yaml:"name"`
+	} `yaml:"securitySchemes"`
 }
 
 type pathItem struct {
@@ -199,6 +206,7 @@ type parameter struct {
 	Required bool          `yaml:"required"`
 	Schema   *schemaObject `yaml:"schema"`
 	Content  mediaTypes    `yaml:"content"`
+	Style    string        `yaml:"style"`
 }
 
 type requestBody struct {
@@ -215,16 +223,32 @@ type schemaObject struct {
 	Ref        string                  `yaml:"$ref"`
 	Type       typeField               `yaml:"type"`
 	Format     string                  `yaml:"format"`
-	Enum       []any                   `yaml:"enum"`
+	Enum       []yaml.Node             `yaml:"enum"`
 	MaxLength  *int                    `yaml:"maxLength"`
 	Properties map[string]schemaObject `yaml:"properties"`
 	Required   []string                `yaml:"required"`
 	Items      *schemaObject           `yaml:"items"`
-	AllOf      []schemaObject          `yaml:"allOf"`
-	AnyOf      []schemaObject          `yaml:"anyOf"`
-	OneOf      []schemaObject          `yaml:"oneOf"`
-	Pattern    string                  `yaml:"pattern"`
-	Nullable   bool                    `yaml:"nullable"`
+	// Additional is whether other properties are allowed, or what they are.
+	Additional yaml.Node `yaml:"additionalProperties"`
+
+	AllOf    []schemaObject `yaml:"allOf"`
+	AnyOf    []schemaObject `yaml:"anyOf"`
+	OneOf    []schemaObject `yaml:"oneOf"`
+	Pattern  string         `yaml:"pattern"`
+	Nullable bool           `yaml:"nullable"`
+	ReadOnly bool           `yaml:"readOnly"`
+
+	// incomplete is set when merging left out properties.
+	incomplete bool
+}
+
+// hasMore reports whether an object may have properties that Properties does not
+// name. One that is silent about it allows them too, but Options.Strict is the
+// caller's word that the document names them all.
+func (s *schemaObject) hasMore() bool {
+	a := &s.Additional
+	return s.incomplete || a.Kind == yaml.MappingNode || a.Kind == yaml.AliasNode ||
+		a.Kind == yaml.ScalarNode && a.Value == "true"
 }
 
 // typeField reads OpenAPI 3.1's `type`, which may be a string or a list.
@@ -248,6 +272,20 @@ func (t *typeField) UnmarshalYAML(n *yaml.Node) error {
 	}
 	t.values = many
 	return nil
+}
+
+// nullable reports whether null is one of the types.
+func (t typeField) nullable() bool { return slices.Contains(t.values, "null") }
+
+// several reports whether a value may be of more than one type besides null.
+func (t typeField) several() bool {
+	n := 0
+	for _, v := range t.values {
+		if v != "null" && v != "" {
+			n++
+		}
+	}
+	return n > 1
 }
 
 // primary returns the type ignoring "null", which describes absence rather than
