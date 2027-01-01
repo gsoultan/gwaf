@@ -3,6 +3,7 @@
 package openapi
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -43,13 +44,18 @@ const maxRefDepth = 32
 // followed. Depth alone does not: two references to a schema that holds two
 // references double the work at every level, so a page of them would run for
 // years. Real documents need a few thousand.
-const maxWork = 1 << 20
+const maxWork = 1 << 21
 
 type compiler struct {
 	doc    *document
 	opts   Options
 	report Report
 	work   int
+
+	// reported holds what is in report.Skipped.
+	reported map[string]bool
+	// keys are the query parameters that carry an API key.
+	keys []string
 
 	// unknownNames is set while an operation is compiled if it accepts
 	// parameters or properties whose names could not be found out.
@@ -63,6 +69,8 @@ func (c *compiler) run() ([]schema.Operation, Report, error) {
 	}
 	sort.Strings(paths)
 
+	c.reported = map[string]bool{}
+	c.keys = c.credentials()
 	var ops []schema.Operation
 	for _, path := range paths {
 		item := c.doc.Paths[path]
@@ -93,7 +101,8 @@ func (c *compiler) run() ([]schema.Operation, Report, error) {
 }
 
 func (c *compiler) skip(reason string) {
-	if !slices.Contains(c.report.Skipped, reason) {
+	if !c.reported[reason] {
+		c.reported[reason] = true
 		c.report.Skipped = append(c.report.Skipped, reason)
 	}
 }
@@ -132,6 +141,7 @@ func (c *compiler) operation(path, method string, item pathItem, op *operation) 
 		case "query":
 			out.Query = append(out.Query, f)
 		case "header":
+			c.skip("header parameters: not yet checked")
 			out.Headers = append(out.Headers, f)
 		case "path":
 			// A path parameter is already constrained by the route template,
@@ -147,8 +157,13 @@ func (c *compiler) operation(path, method string, item pathItem, op *operation) 
 	// Restore document order after the reverse walk above.
 	slices.Reverse(out.Query)
 	slices.Reverse(out.Headers)
-	for _, name := range c.credentials() {
-		if schema.IndexFor(out.Query, name) < 0 {
+	c.work += len(params) + len(c.keys)
+	declared := map[string]bool{}
+	for i := range out.Query {
+		declared[out.Query[i].Name] = true
+	}
+	for _, name := range c.keys {
+		if !declared[name] {
 			out.Query = append(out.Query, schema.Field{Name: name})
 		}
 	}
@@ -170,7 +185,7 @@ func (c *compiler) operation(path, method string, item pathItem, op *operation) 
 		}
 	}
 
-	for _, f := range [][]schema.Field{out.Query, out.Headers, out.Body} {
+	for _, f := range [][]schema.Field{out.Query, out.Body} {
 		for _, x := range f {
 			if x.Kind != schema.KindUnknown {
 				c.report.Fields++
@@ -188,6 +203,7 @@ func (c *compiler) operation(path, method string, item pathItem, op *operation) 
 // Only JSON-ish media types are read: gwaf's body parser emits fields from JSON
 // and form encodings, so a constraint on anything else could never be checked.
 func (c *compiler) bodyFields(b *requestBody) []schema.Field {
+	c.work += len(b.Content)
 	contentTypes := make([]string, 0, len(b.Content))
 	for ct := range b.Content {
 		contentTypes = append(contentTypes, ct)
@@ -312,13 +328,15 @@ func (c *compiler) fieldFromSchema(name string, s *schemaObject, required bool) 
 		f.MaxLength = *s.MaxLength
 	}
 
+	c.work += len(s.Enum)
 	if len(s.Enum) > 0 {
 		values, isNullable, ok := enumValues(s.Enum)
 		f.Nullable = f.Nullable || isNullable
-		if ok {
-			f.Kind, f.Enum = schema.KindEnum, values
-		} else {
+		switch {
+		case !ok:
 			c.skip("`enum` values that are lists or objects: gwaf compares single values")
+		case len(values) > 0:
+			f.Kind, f.Enum = schema.KindEnum, values
 		}
 		return f
 	}
@@ -374,7 +392,7 @@ func enumValues(nodes []yaml.Node) (values []string, isNullable, ok bool) {
 			n = n.Alias
 		}
 		if n.Kind != yaml.ScalarNode {
-			return nil, isNullable, false
+			return nil, false, false
 		}
 		switch n.ShortTag() {
 		case "!!null":
@@ -384,13 +402,16 @@ func enumValues(nodes []yaml.Node) (values []string, isNullable, ok bool) {
 			var v any
 			add(n.Value)
 			if n.Decode(&v) == nil {
-				add(fmt.Sprint(v))
+				// As JSON, where a million is 1000000 and not 1e+06.
+				if printed, err := json.Marshal(v); err == nil {
+					add(string(printed))
+				}
 			}
 		default:
 			add(n.Value)
 		}
 	}
-	return values, isNullable, len(values) > 0
+	return values, isNullable, true
 }
 
 // formatOf maps an OpenAPI format onto a gwaf format.
@@ -425,7 +446,7 @@ func formatOf(s string) schema.Format {
 // exception is a choice between one schema and null, which is how a nullable
 // field is usually written since 3.1.
 func (c *compiler) flatten(s *schemaObject, depth int) *schemaObject {
-	c.work += 1 + len(s.Properties) + len(s.Required)
+	c.work += 1 + len(s.Properties) + len(s.Required) + len(s.AllOf) + len(s.AnyOf) + len(s.OneOf)
 	if depth > maxRefDepth || c.work > maxWork {
 		return s
 	}

@@ -37,6 +37,7 @@
 package openapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -118,7 +119,7 @@ func Parse(doc []byte, opts Options) (*schema.Schema, Report, error) {
 // wants to merge several documents or adjust the result first.
 func Compile(doc []byte, opts Options) ([]schema.Operation, Report, error) {
 	var d document
-	if err := yaml.Unmarshal(doc, &d); err != nil {
+	if err := yaml.Unmarshal(jsonForYAML(doc), &d); err != nil {
 		return nil, Report{}, fmt.Errorf("openapi: parse: %w", err)
 	}
 	if d.OpenAPI == "" && d.Swagger == "" {
@@ -135,6 +136,23 @@ func Compile(doc []byte, opts Options) ([]schema.Operation, Report, error) {
 
 	c := &compiler{doc: &d, opts: opts}
 	return c.run()
+}
+
+// jsonForYAML writes a JSON document so that the YAML parser can read it. JSON is
+// a subset of YAML except for how it escapes '/' and characters past U+FFFF,
+// which is how most encoders write an emoji.
+func jsonForYAML(doc []byte) []byte {
+	dec := json.NewDecoder(bytes.NewReader(doc))
+	dec.UseNumber()
+	var v any
+	if !json.Valid(doc) || dec.Decode(&v) != nil {
+		return doc
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		return doc
+	}
+	return out
 }
 
 // ---- the subset of OpenAPI that constrains a request ------------------------

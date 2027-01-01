@@ -20,6 +20,11 @@ semver, and the four extension interfaces are frozen hard.
 - **A small OpenAPI document cannot hang the reader.** Schemas that refer twice to
   the next one doubled the work at each of 32 levels. It now fails with
   `ErrTooComplex`.
+- **JSON documents are read whatever they escape.** `\/` and an emoji written as
+  two `\u` escapes are correct JSON but not YAML, so a document with one in a
+  description was refused altogether.
+- **The report says that header parameters are not checked.** They were counted
+  among the constrained fields, and nothing has ever compared them.
 - **A regex rule with letters outside ASCII runs on what it matches.** The
   literals taken from `É` or `(?i)é` were lower-cased in a way the prefilter does
   not do, and U+FFFD was taken for text although it also matches a stray byte, so

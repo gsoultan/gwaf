@@ -1,0 +1,20 @@
+# Copyright (c) 2026 Gembit Soultan Shirazi <gembit.soultan@gmail.com>. All rights reserved.
+
+[package]
+name = "gwaf-openapi"
+description = "Reads what an API accepts from its OpenAPI document, for gwaf."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# A crate of its own so that only those who have such a document get a YAML
+# parser.
+[dependencies]
+gwaf = { path = "../gwaf" }
+saphyr-parser = "0.5"
+
+[lints]
+workspace = true
