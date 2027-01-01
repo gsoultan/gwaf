@@ -182,6 +182,15 @@ func (e *Evaluator) sizeFor(rs *rules.Ruleset) {
 	e.candidates.Grow(maxRules)
 }
 
+// Retained returns the bytes e's reusable buffers occupy.
+func (e *Evaluator) Retained() int {
+	n := e.readings.Retained() + (cap(e.argNames)+cap(e.argValues))*24
+	for _, b := range e.stages.buf {
+		n += cap(b)
+	}
+	return n
+}
+
 // Eval runs one phase of rs over values and accumulates into out.
 //
 // Fuel is charged for every unit of work: bytes scanned, bytes transformed,

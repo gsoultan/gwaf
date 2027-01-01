@@ -226,11 +226,42 @@ func (tx *Transaction) Close() {
 		return
 	}
 	w := tx.waf
+	if tx.rs == nil {
+		// Already closed. Pooling it twice would hand one transaction to two
+		// requests.
+		return
+	}
 	tx.rs = nil
+	if tx.retained() > maxPooledSize {
+		// Left for the collector rather than trimmed. Recorded values, readings
+		// and transform stages all alias these buffers, so releasing them one by
+		// one leaves references that keep them alive.
+		return
+	}
 	tx.values = tx.values[:0]
 	tx.spans = tx.spans[:0]
 	tx.arena.Reset()
 	w.txPool.Put(tx)
+}
+
+// maxPooledSize is the most working memory a transaction may take back to the
+// pool. One that grew past it, to inspect a large body, is not reused: it would
+// otherwise hold several times that body while it served small requests. It is
+// enough for the default 256 KiB response body, which is ordinary traffic.
+const maxPooledSize = 768 << 10 // 768 KiB
+
+// Roughly what one recorded value and its location occupy.
+const (
+	valueSize = 96
+	spanSize  = 16
+)
+
+// retained returns the working memory tx would hold on to in the pool.
+func (tx *Transaction) retained() int {
+	return tx.arena.Cap() + cap(tx.lineBuf) + cap(tx.decodeBuf) +
+		cap(tx.inflateBuf) + cap(tx.frameBuf) + cap(tx.nestedBuf) + cap(tx.joinBuf) +
+		cap(tx.values)*valueSize + cap(tx.spans)*spanSize +
+		tx.bodyParser.Retained() + tx.eval.Retained()
 }
 
 // Match is one rule that fired during a transaction.
