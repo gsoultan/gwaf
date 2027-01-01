@@ -1375,12 +1375,11 @@ func (t *breakoutTail) balanced(src []byte, i int, opened byte) bool {
 		return comment
 	}
 
-	quote := len(src)
+	quotes := &t.single
 	if opened == '"' {
-		quote = t.double.find(src, i, opened)
-	} else {
-		quote = t.single.find(src, i, opened)
+		quotes = &t.double
 	}
+	quote := quotes.find(src, i, opened)
 	if comment {
 		// The next comment, not merely some comment: a quote before it decides.
 		for t.comment < i || !opensComment(src, t.comment) {
